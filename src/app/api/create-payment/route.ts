@@ -54,30 +54,33 @@ export async function POST(request: Request) {
       .join(", ")
       .slice(0, 450);
 
-    const paymentIntent = await stripe.paymentIntents.create({
-      amount: totalCents,
-      currency: "eur",
-      description: `Pedido Frutería Nexus — ${customer.name}`,
-      receipt_email: customer.email,
-      shipping: {
-        name: customer.name,
-        address: {
-          line1: customer.address_line1,
-          city: customer.address_city,
-          postal_code: customer.address_zip,
-          country: "ES",
+    const paymentIntent = await stripe.paymentIntents.create(
+      {
+        amount: totalCents,
+        currency: "eur",
+        description: `Pedido Frutería Nexus — ${customer.name}`,
+        receipt_email: customer.email,
+        shipping: {
+          name: customer.name,
+          address: {
+            line1: customer.address_line1,
+            city: customer.address_city,
+            postal_code: customer.address_zip,
+            country: "ES",
+          },
+        },
+        metadata: {
+          order_id: order.id,
+          items_summary: summary,
+          items_count: String(lineItems.length),
+          calculated_cents: String(totalCents),
+        },
+        automatic_payment_methods: {
+          enabled: true,
         },
       },
-      metadata: {
-        order_id: order.id,
-        items_summary: summary,
-        items_count: String(lineItems.length),
-        calculated_cents: String(totalCents),
-      },
-      automatic_payment_methods: {
-        enabled: true,
-      },
-    });
+      { idempotencyKey: order.id }
+    );
 
     await repo.attachPaymentIntent(order.id, paymentIntent.id);
 

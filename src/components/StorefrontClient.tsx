@@ -20,11 +20,12 @@ import {
   Star,
   ArrowRight,
   ChevronDown,
+  X,
 } from "lucide-react";
 import { formatEuro, type ProductCategory } from "@/lib/catalog";
 import { matchesSemanticSearch } from "@/lib/search";
 import type { InventoryProduct } from "@/lib/repositories/inventory";
-import { BOX_HIGHLIGHTS, RECIPES_DATA } from "@/data/boxes-and-recipes";
+import { BOX_HIGHLIGHTS, RECIPES_DATA, type RecipeCardData } from "@/data/boxes-and-recipes";
 import { CartDrawer } from "./CartDrawer";
 import { ChatWidget } from "./ChatWidget";
 import type { CartEntry } from "./CheckoutForm";
@@ -77,6 +78,8 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
   const [cart, setCart] = useState<CartEntry[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [recentlyAddedId, setRecentlyAddedId] = useState<string | null>(null);
+  const [activeRecipe, setActiveRecipe] = useState<RecipeCardData | null>(null);
+  const [openFaq, setOpenFaq] = useState<number | null>(0);
 
   const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
 
@@ -151,6 +154,24 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
     }, 900);
   }
 
+  function addEntryFromChat(entry: CartEntry) {
+    setCart((prev) => {
+      const existing = prev.find((i) => i.productId === entry.productId);
+      if (existing) {
+        return prev.map((i) =>
+          i.productId === entry.productId
+            ? { ...i, quantity: Math.min(99, i.quantity + entry.quantity) }
+            : i
+        );
+      }
+      return [...prev, entry];
+    });
+    setRecentlyAddedId(entry.productId);
+    setTimeout(() => {
+      setRecentlyAddedId((curr) => (curr === entry.productId ? null : curr));
+    }, 900);
+  }
+
   function updateQty(productId: string, delta: number) {
     setCart((prev) =>
       prev
@@ -169,6 +190,16 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F8F7F2] text-zinc-900">
+      {/* BARRA SUPERIOR DE ANUNCIO */}
+      <div className="bg-[#071E13] px-4 py-2.5 text-center text-xs sm:text-sm font-semibold tracking-wide text-emerald-100">
+        <span>
+          Entrega refrigerada gratuita desde 35 € · Cosecha recogida hoy a las 05:00 AM ·{" "}
+          <a href="#cajas" className="underline decoration-emerald-400 underline-offset-2 hover:text-white">
+            Ver Cajas Semanales
+          </a>
+        </span>
+      </div>
+
       {/* HEADER */}
       <header className="sticky top-0 z-40 border-b border-zinc-200/80 bg-white/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3.5 sm:px-6">
@@ -186,7 +217,7 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
             </div>
           </a>
 
-          <nav className="hidden md:flex items-center gap-7 text-xs font-bold uppercase tracking-widest text-zinc-700">
+          <nav className="hidden md:flex items-center gap-7 text-sm font-bold uppercase tracking-wider text-zinc-700">
             <a href="#cajas" className="hover:text-emerald-800 transition-colors">
               Cajas
             </a>
@@ -204,9 +235,9 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
           <div className="flex items-center gap-2.5">
             <Link
               href="/admin"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-700"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-zinc-700 hover:bg-zinc-100 transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-700"
             >
-              <Shield className="h-3.5 w-3.5 text-emerald-800" aria-hidden="true" />
+              <Shield className="h-4 w-4 text-emerald-800" aria-hidden="true" />
               <span className="hidden sm:inline">Panel Admin</span>
             </Link>
 
@@ -234,14 +265,14 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
         >
           <div className="mx-auto grid max-w-7xl items-center gap-10 px-4 py-14 sm:px-6 lg:grid-cols-12 lg:py-20">
             <div className="lg:col-span-7 space-y-6">
-              <p className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3.5 py-1.5 text-xs font-semibold text-emerald-100 backdrop-blur-xs border border-white/15">
-                <Truck className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />
+              <p className="inline-flex items-center gap-2 rounded-full bg-white/10 px-4 py-1.5 text-sm font-semibold text-emerald-100 backdrop-blur-xs border border-white/15">
+                <Truck className="h-4 w-4 text-emerald-300" aria-hidden="true" />
                 Cosecha del día · Entrega refrigerada en menos de 24h
               </p>
               <h1 className="text-4xl font-extrabold tracking-tight sm:text-5xl lg:text-6xl leading-[1.06]">
                 Fruta y verdura de autor directo de la huerta a tu mesa
               </h1>
-              <p className="max-w-xl text-base text-emerald-100/90 sm:text-lg leading-relaxed">
+              <p className="max-w-xl text-lg text-emerald-100/90 sm:text-xl leading-relaxed">
                 Cajas semanales curadas, packs de recetas equilibradas y producto fresco al peso con
                 stock verificado en tiempo real.
               </p>
@@ -249,20 +280,20 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
               <div className="flex flex-wrap gap-3 pt-1">
                 <a
                   href="#cajas"
-                  className="inline-flex items-center gap-2 rounded-2xl bg-white px-6 py-3.5 text-sm font-extrabold text-emerald-950 shadow-lg hover:bg-emerald-50 transition-colors"
+                  className="inline-flex items-center gap-2 rounded-2xl bg-white px-6 py-3.5 text-base font-extrabold text-emerald-950 shadow-lg hover:bg-emerald-50 transition-colors"
                 >
                   Ver Cajas Semanales
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </a>
                 <a
                   href="#catalogo"
-                  className="inline-flex items-center gap-2 rounded-2xl border border-white/30 bg-white/10 px-6 py-3.5 text-sm font-bold text-white hover:bg-white/20 transition-colors backdrop-blur-xs"
+                  className="inline-flex items-center gap-2 rounded-2xl border border-white/30 bg-white/10 px-6 py-3.5 text-base font-bold text-white hover:bg-white/20 transition-colors backdrop-blur-xs"
                 >
                   Explorar Catálogo
                 </a>
               </div>
 
-              <div className="flex flex-wrap gap-6 pt-2 text-xs font-medium text-emerald-100/90">
+              <div className="flex flex-wrap gap-6 pt-2 text-sm font-medium text-emerald-100/90">
                 <span className="inline-flex items-center gap-1.5">
                   <ShieldCheck className="h-4 w-4 text-emerald-300" aria-hidden="true" />
                   Pago 100% seguro con Stripe
@@ -325,10 +356,10 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
                   />
                 </div>
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-extrabold text-zinc-900 group-hover:text-emerald-800">
+                  <p className="truncate text-base font-extrabold text-zinc-900 group-hover:text-emerald-800">
                     {cat.title}
                   </p>
-                  <p className="truncate text-[11px] text-zinc-500">{cat.subtitle}</p>
+                  <p className="truncate text-xs text-zinc-600">{cat.subtitle}</p>
                 </div>
               </button>
             ))}
@@ -384,17 +415,17 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
                   </div>
                   <div className="flex flex-1 flex-col justify-between p-5">
                     <div>
-                      <h3 className="text-lg font-extrabold text-zinc-900">{box.name}</h3>
-                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-600">
+                      <h3 className="text-xl font-extrabold text-zinc-900">{box.name}</h3>
+                      <p className="mt-2 text-sm leading-relaxed text-zinc-600">
                         {info?.description || "Selección fresca de fruta y verdura de temporada."}
                       </p>
                     </div>
                     <div className="mt-5 flex items-center justify-between border-t border-zinc-100 pt-4">
                       <div>
-                        <span className="block text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                        <span className="block text-xs font-bold uppercase tracking-wider text-zinc-500">
                           Precio / Caja
                         </span>
-                        <span className="text-xl font-extrabold text-emerald-900 tabular-nums">
+                        <span className="text-2xl font-extrabold text-emerald-900 tabular-nums">
                           {formatEuro(box.priceCents)}
                         </span>
                       </div>
@@ -403,7 +434,7 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
                         disabled={!available}
                         onClick={() => addToCart(box)}
                         aria-label={`Añadir ${box.name} al carrito`}
-                        className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-xl px-3.5 text-xs font-bold text-white shadow-sm transition-all active:scale-95 ${
+                        className={`inline-flex h-11 items-center justify-center gap-1.5 rounded-xl px-4 text-sm font-bold text-white shadow-sm transition-all active:scale-95 ${
                           isAdded
                             ? "bg-emerald-600"
                             : "bg-emerald-900 hover:bg-emerald-950 disabled:bg-zinc-300"
@@ -527,34 +558,34 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
                         <div className="flex flex-1 flex-col justify-between p-4">
                           <div>
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">
+                              <span className="text-xs font-bold uppercase tracking-wider text-emerald-800">
                                 {product.category}
                               </span>
                               {!available ? (
-                                <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-800">
+                                <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-bold text-red-800">
                                   Agotado
                                 </span>
                               ) : product.stockQty <= 5 ? (
-                                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-900">
                                   Últimas {product.stockQty}
                                 </span>
                               ) : (
-                                <span className="text-[10px] font-semibold text-emerald-700">
+                                <span className="text-xs font-semibold text-emerald-700">
                                   En stock
                                 </span>
                               )}
                             </div>
-                            <h3 className="mt-1 text-base font-bold text-zinc-900">
+                            <h3 className="mt-1.5 text-lg font-bold text-zinc-900">
                               {product.name}
                             </h3>
                           </div>
 
                           <div className="mt-4 flex items-center justify-between border-t border-zinc-100 pt-3">
                             <div>
-                              <span className="text-lg font-extrabold text-zinc-900 tabular-nums">
+                              <span className="text-xl font-extrabold text-zinc-900 tabular-nums">
                                 {formatEuro(product.priceCents)}
                               </span>
-                              <span className="ml-1 text-xs font-medium text-zinc-500">
+                              <span className="ml-1 text-sm font-medium text-zinc-500">
                                 / {product.unit}
                               </span>
                             </div>
@@ -564,7 +595,7 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
                               disabled={!available}
                               onClick={() => addToCart(product)}
                               aria-label={`Añadir ${product.name} al carrito`}
-                              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-white active:scale-95 transition-all focus:outline-none focus:ring-2 focus:ring-emerald-700 ${
+                              className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-bold text-white active:scale-95 transition-all focus:outline-none focus:ring-2 focus:ring-emerald-700 ${
                                 isAdded
                                   ? "bg-emerald-600"
                                   : "bg-emerald-900 hover:bg-emerald-950 disabled:bg-zinc-300 disabled:text-zinc-600 disabled:cursor-not-allowed"
@@ -617,7 +648,7 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
             <h2 className="mt-1 text-3xl font-extrabold tracking-tight text-zinc-900 sm:text-4xl">
               Recetas de la Huerta
             </h2>
-            <p className="mt-2 text-sm text-zinc-600">
+            <p className="mt-2 text-base text-zinc-600">
               Inspiración semanal cosechada directamente de nuestra huerta. Añade todos los
               ingredientes frescos de cada receta en un solo clic.
             </p>
@@ -661,12 +692,12 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
 
                     <div>
                       <h3 className="text-xl font-extrabold text-zinc-900">{recipe.title}</h3>
-                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-600">
+                      <p className="mt-2 text-sm leading-relaxed text-zinc-600">
                         {recipe.description}
                       </p>
                     </div>
 
-                    <div className="flex items-center justify-between border-y border-zinc-100 py-3 text-xs font-semibold text-zinc-600">
+                    <div className="flex items-center justify-between border-y border-zinc-100 py-3 text-sm font-semibold text-zinc-600">
                       <span className="inline-flex items-center gap-1.5">
                         <Flame className="h-4 w-4 text-amber-600" aria-hidden="true" />
                         {recipe.kcal}
@@ -682,28 +713,37 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={!packProduct || !available}
-                      onClick={() => packProduct && addToCart(packProduct)}
-                      className={`mt-auto inline-flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-sm font-bold text-white transition-colors ${
-                        isAdded
-                          ? "bg-emerald-600"
-                          : "bg-emerald-900 hover:bg-emerald-950 disabled:bg-zinc-300"
-                      }`}
-                    >
-                      {isAdded ? (
-                        <>
-                          <Check className="h-4 w-4" aria-hidden="true" />
-                          Pack añadido a la cesta
-                        </>
-                      ) : (
-                        <>
-                          <ShoppingBasket className="h-4 w-4" aria-hidden="true" />
-                          {available ? "Comprar Pack Receta" : "Pack Agotado"}
-                        </>
-                      )}
-                    </button>
+                    <div className="flex items-center gap-2 mt-auto">
+                      <button
+                        type="button"
+                        onClick={() => setActiveRecipe(recipe)}
+                        className="rounded-2xl border border-zinc-300 bg-white px-4 py-3.5 text-sm font-bold text-zinc-800 hover:bg-zinc-50 transition-colors"
+                      >
+                        Ver receta
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!packProduct || !available}
+                        onClick={() => packProduct && addToCart(packProduct)}
+                        className={`inline-flex flex-1 items-center justify-center gap-2 rounded-2xl py-3.5 text-sm font-bold text-white transition-colors ${
+                          isAdded
+                            ? "bg-emerald-600"
+                            : "bg-emerald-900 hover:bg-emerald-950 disabled:bg-zinc-300"
+                        }`}
+                      >
+                        {isAdded ? (
+                          <>
+                            <Check className="h-4 w-4" aria-hidden="true" />
+                            Añadido
+                          </>
+                        ) : (
+                          <>
+                            <ShoppingBasket className="h-4 w-4" aria-hidden="true" />
+                            {available ? "Comprar Pack" : "Agotado"}
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 </article>
               );
@@ -711,56 +751,135 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
           </div>
         </section>
 
-        {/* SECCIÓN NOSOTROS Y TESTIMONIOS */}
+        {/* PROCESO DEL CAMPO A TU MESA */}
+        <section className="mx-auto max-w-7xl px-4 py-12 sm:px-6">
+          <div className="rounded-3xl border border-zinc-200 bg-white p-8 sm:p-10">
+            <div className="mb-8 flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+              <div>
+                <span className="text-xs font-bold uppercase tracking-widest text-emerald-800">
+                  Trazabilidad Real
+                </span>
+                <h2 className="mt-1 text-2xl font-extrabold tracking-tight text-zinc-900 sm:text-3xl">
+                  Del campo a tu cocina en 3 pasos
+                </h2>
+              </div>
+              <span className="text-xs font-semibold text-zinc-500">Sin intermediarios ni cámaras largas</span>
+            </div>
+            <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
+              {[
+                {
+                  step: "01",
+                  title: "Recolección 05:00 AM",
+                  desc: "Seleccionamos el punto óptimo de maduración directamente con productores locales cada mañana.",
+                },
+                {
+                  step: "02",
+                  title: "Control y Pesaje Exacto",
+                  desc: "Preparamos tu caja o pedido al peso verificando calidad pieza por pieza.",
+                },
+                {
+                  step: "03",
+                  title: "Entrega Refrigerada <24h",
+                  desc: "Llevamos tu cesta a casa de lunes a sábado con seguimiento automático y garantía total.",
+                },
+              ].map((item) => (
+                <div key={item.step} className="rounded-2xl bg-[#F8F7F2] p-6 border border-zinc-200/70">
+                  <span className="inline-block text-2xl font-black text-emerald-800/40">{item.step}</span>
+                  <h3 className="mt-2 text-lg font-extrabold text-zinc-900">{item.title}</h3>
+                  <p className="mt-2 text-sm leading-relaxed text-zinc-600">{item.desc}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* SECCIÓN NOSOTROS, FAQ Y TESTIMONIOS */}
         <section id="nosotros" className="border-t border-zinc-200 bg-white py-14">
           <div className="mx-auto max-w-7xl px-4 sm:px-6 space-y-12">
             <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
               <div className="rounded-2xl border border-zinc-200 bg-[#F8F7F2] p-6">
                 <Award className="h-7 w-7 text-emerald-800 mb-3" aria-hidden="true" />
-                <h3 className="text-base font-extrabold text-zinc-900">Origen Certificado</h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-zinc-600">
+                <h3 className="text-lg font-extrabold text-zinc-900">Origen Certificado</h3>
+                <p className="mt-2 text-sm leading-relaxed text-zinc-600">
                   Recogemos fruta y verdura directamente de agricultores locales cada madrugada, sin
                   cámaras prolongadas.
                 </p>
               </div>
               <div className="rounded-2xl border border-zinc-200 bg-[#F8F7F2] p-6">
                 <Truck className="h-7 w-7 text-emerald-800 mb-3" aria-hidden="true" />
-                <h3 className="text-base font-extrabold text-zinc-900">Reparto en 24 Horas</h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-zinc-600">
+                <h3 className="text-lg font-extrabold text-zinc-900">Reparto en 24 Horas</h3>
+                <p className="mt-2 text-sm leading-relaxed text-zinc-600">
                   Entrega refrigerada de lunes a sábado en franja de 09:00 a 20:30 para mantener el
                   punto óptimo de frescura.
                 </p>
               </div>
               <div className="rounded-2xl border border-zinc-200 bg-[#F8F7F2] p-6">
                 <ShieldCheck className="h-7 w-7 text-emerald-800 mb-3" aria-hidden="true" />
-                <h3 className="text-base font-extrabold text-zinc-900">Garantía Total</h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-zinc-600">
+                <h3 className="text-lg font-extrabold text-zinc-900">Garantía Total</h3>
+                <p className="mt-2 text-sm leading-relaxed text-zinc-600">
                   Stock real validado en cada pedido y pagos cifrados con Stripe. Si algo no llega
                   perfecto, lo reponemos gratis.
                 </p>
               </div>
             </div>
 
-            <div className="rounded-3xl bg-[#0B2E1E] p-8 text-white sm:p-10">
-              <div className="flex items-center gap-1 text-amber-400 mb-3">
-                {[...Array(5)].map((_, idx) => (
-                  <Star key={idx} className="h-4 w-4 fill-current" aria-hidden="true" />
+            <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 items-start">
+              <div className="lg:col-span-7 rounded-3xl bg-[#0B2E1E] p-8 text-white sm:p-10">
+                <div className="flex items-center gap-1 text-amber-400 mb-3">
+                  {[...Array(5)].map((_, idx) => (
+                    <Star key={idx} className="h-4 w-4 fill-current" aria-hidden="true" />
+                  ))}
+                </div>
+                <blockquote className="text-lg font-medium leading-relaxed sm:text-xl">
+                  “La Caja Ensalada Real y los packs de recetas nos han cambiado la semana. Todo llega
+                  fresquísimo y el asistente de WhatsApp recuerda exactamente lo que pedimos siempre.”
+                </blockquote>
+                <p className="mt-4 text-xs font-bold uppercase tracking-wider text-emerald-300">
+                  Elena M. — Suscrita a Caja Semanal · Valoración 4,9/5
+                </p>
+              </div>
+
+              <div className="lg:col-span-5 space-y-2.5" id="faq">
+                <h3 className="text-lg font-extrabold text-zinc-900 mb-3">Preguntas Frecuentes</h3>
+                {[
+                  {
+                    q: "¿Cuánto tarda el reparto?",
+                    a: "Entregamos en menos de 24 horas de lunes a sábado entre las 09:00 y las 20:30.",
+                  },
+                  {
+                    q: "¿Cómo funciona el stock y el pago?",
+                    a: "Validamos el inventario y los precios reales en servidor antes de procesar tu pago cifrado con Stripe.",
+                  },
+                  {
+                    q: "¿Puedo pedir desde WhatsApp o el chat?",
+                    a: "Sí, nuestro Asistente IA te permite consultar precios y añadir productos a tu cesta al instante.",
+                  },
+                ].map((faq, idx) => (
+                  <div key={faq.q} className="rounded-2xl border border-zinc-200 bg-[#F8F7F2] overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setOpenFaq(openFaq === idx ? null : idx)}
+                      className="flex w-full items-center justify-between px-4 py-3.5 text-left text-sm font-bold text-zinc-900"
+                    >
+                      <span>{faq.q}</span>
+                      <ChevronDown
+                        className={`h-4 w-4 transition-transform ${openFaq === idx ? "rotate-180" : ""}`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                    {openFaq === idx && (
+                      <p className="px-4 pb-3.5 text-sm text-zinc-600 leading-relaxed">{faq.a}</p>
+                    )}
+                  </div>
                 ))}
               </div>
-              <blockquote className="max-w-3xl text-lg font-medium leading-relaxed sm:text-xl">
-                “La Caja Ensalada Real y los packs de recetas nos han cambiado la semana. Todo llega
-                fresquísimo y el asistente de WhatsApp recuerda exactamente lo que pedimos siempre.”
-              </blockquote>
-              <p className="mt-4 text-xs font-bold uppercase tracking-wider text-emerald-300">
-                Elena M. — Suscrita a Caja Semanal en Madrid
-              </p>
             </div>
           </div>
         </section>
       </main>
 
       {/* FOOTER */}
-      <footer className="border-t border-zinc-200 bg-[#F8F7F2] py-8 text-xs text-zinc-600">
+      <footer className="border-t border-zinc-200 bg-[#F8F7F2] py-8 text-sm text-zinc-600">
         <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-4 px-4 sm:flex-row sm:px-6">
           <p>
             © {new Date().getFullYear()} Frutería Nexus — Desarrollado por AgenciAlquimia (Plan
@@ -783,6 +902,66 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
         </div>
       </footer>
 
+      {/* MODAL DETALLE DE RECETA */}
+      {activeRecipe && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label={activeRecipe.title}
+        >
+          <div className="w-full max-w-lg overflow-hidden rounded-3xl bg-white shadow-2xl">
+            <div className="relative aspect-video w-full bg-zinc-100">
+              <Image
+                src={activeRecipe.image}
+                alt={activeRecipe.title}
+                fill
+                sizes="(max-width: 640px) 100vw, 512px"
+                className="object-cover"
+              />
+              <button
+                type="button"
+                onClick={() => setActiveRecipe(null)}
+                aria-label="Cerrar receta"
+                className="absolute right-3 top-3 rounded-full bg-white/95 p-2 text-zinc-800 shadow-md hover:bg-white"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4">
+              <div className="flex flex-wrap gap-1.5">
+                {activeRecipe.tags.map((t) => (
+                  <span
+                    key={t}
+                    className="rounded-md bg-emerald-50 px-2.5 py-1 text-[10px] font-extrabold text-emerald-900"
+                  >
+                    {t}
+                  </span>
+                ))}
+              </div>
+              <h3 className="text-2xl font-extrabold text-zinc-900">{activeRecipe.title}</h3>
+              <p className="text-sm text-zinc-600 leading-relaxed">{activeRecipe.description}</p>
+              <div className="flex items-center gap-6 border-y border-zinc-100 py-3 text-xs font-semibold text-zinc-700">
+                <span>⏱ {activeRecipe.prepTime}</span>
+                <span>🔥 {activeRecipe.kcal}</span>
+                <span>👥 {activeRecipe.servings}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const pack = productMap.get(activeRecipe.productId);
+                  if (pack) addToCart(pack);
+                  setActiveRecipe(null);
+                }}
+                className="w-full rounded-2xl bg-emerald-900 py-3.5 text-sm font-bold text-white hover:bg-emerald-950 transition-colors"
+              >
+                Añadir Pack de Ingredientes a la Cesta
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <CartDrawer
         open={drawerOpen}
         items={cart}
@@ -792,7 +971,7 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
         onClearCart={() => setCart([])}
       />
 
-      <ChatWidget />
+      <ChatWidget onAddProduct={addEntryFromChat} />
     </div>
   );
 }

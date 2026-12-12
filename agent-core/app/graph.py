@@ -1,10 +1,11 @@
 import asyncio
 import os
+import re
 from typing import Any, Callable, TypedDict
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
-from app.classifiers import classify_full_message
+from app.classifiers import INJECTION_PATTERNS, classify_full_message
 from app.qdrant_indexer import CatalogQdrantRAG
 from app.schemas import (
     AgentRunResponse,
@@ -12,7 +13,7 @@ from app.schemas import (
     IntentClassification,
     VerifiedProductQuote,
 )
-from app.store import AgentStateStore, store_singleton
+from app.store import BOX_COMPOSITIONS, AgentStateStore, store_singleton
 
 # Guardrail de precios: nunca inventar importes ni disponibilidad fuera de PostgreSQL
 SYSTEM_PRICING_GUARDRAIL = (
@@ -27,10 +28,14 @@ class AgentGraphState(TypedDict, total=False):
     thread_id: str
     customer_id: str
     text: str
+    auth_scopes: list[str]
+    security_passed: bool
+    security_reason: str | None
     memory_favorites: list[str]
     cart_snapshot: dict[str, float]
     classification: dict[str, Any]
     rag_hits: dict[str, Any]
+    hybrid_answer_context: str | None
     verified_quotes: list[dict[str, Any]]
     stock_ok: bool
     confirmation_ok: bool
@@ -38,6 +43,11 @@ class AgentGraphState(TypedDict, total=False):
     handoff_triggered: bool
     reply: str
     visited_nodes: list[str]
+
+
+OPEN_QUESTION_PATTERN = re.compile(
+    r"(?i)\b(qu[eé]\s+lleva|ingredientes|contiene|compone|recomienda|propiedades|beneficios|para\s+qu[eé]\s+sirve)\b"
+)
 
 
 def build_agent_graph(
@@ -50,6 +60,28 @@ def build_agent_graph(
     Construye el StateGraph determinista de LangGraph con topología estricta:
     - Ninguna ruta salta verify_live_stock o human_confirmation_check antes de generate_stripe_link.
     """
+
+    async def security_guard(state: AgentGraphState) -> dict[str, Any]:
+        """Prompt Security Guard (Default-Deny) previo al router y al LLM."""
+        lower = state["text"].lower()
+        for pat in INJECTION_PATTERNS:
+            if re.search(pat, lower):
+                return {
+                    "security_passed": False,
+                    "security_reason": "Bloqueado por Prompt Security Guard (OWASP LLM01/LLM02).",
+                    "classification": IntentClassification(
+                        intent="blocked",
+                        confidence=1.0,
+                        is_security_violation=True,
+                        security_reason="Prompt Security Guard: intento de inyección o fuga PII.",
+                    ).model_dump(),
+                    "visited_nodes": [*state.get("visited_nodes", []), "security_guard"],
+                }
+        return {
+            "security_passed": True,
+            "security_reason": None,
+            "visited_nodes": [*state.get("visited_nodes", []), "security_guard"],
+        }
 
     async def ingest_and_load_memory(state: AgentGraphState) -> dict[str, Any]:
         if node_delay_seconds > 0:
@@ -76,6 +108,30 @@ def build_agent_graph(
         return {
             "rag_hits": hits,
             "visited_nodes": [*state.get("visited_nodes", []), "rag_product_lookup"],
+        }
+
+    async def hybrid_llm_rag_answer(state: AgentGraphState) -> dict[str, Any]:
+        """
+        Carril híbrido para preguntas abiertas (ej. '¿qué lleva la caja ensalada real?').
+        Recupera composición real de cajas/packs y contexto Qdrant/RAG sin inventar ingredientes.
+        """
+        hits = rag.search(state["text"])
+        q_lower = state["text"].lower()
+        matched_compositions: list[str] = []
+
+        for comp_id, info in BOX_COMPOSITIONS.items():
+            if info["name"].lower() in q_lower or any(
+                tok in info["name"].lower() for tok in q_lower.split() if len(tok) >= 4
+            ):
+                matched_compositions.append(f"{info['name']} incluye: {info['ingredients']}")
+                if comp_id in store.catalog and comp_id not in [p["id"] for p in hits["products"]]:
+                    hits["products"].append(store.catalog[comp_id])
+
+        context_text = " ".join(matched_compositions) if matched_compositions else None
+        return {
+            "rag_hits": hits,
+            "hybrid_answer_context": context_text,
+            "visited_nodes": [*state.get("visited_nodes", []), "hybrid_llm_rag_answer"],
         }
 
     async def cart_manager(state: AgentGraphState) -> dict[str, Any]:
@@ -184,6 +240,12 @@ def build_agent_graph(
         }
 
     async def generate_stripe_link(state: AgentGraphState) -> dict[str, Any]:
+        scopes = state.get("auth_scopes", [])
+        if "chat:write" not in scopes:
+            return {
+                "checkout_url": None,
+                "visited_nodes": [*state.get("visited_nodes", []), "generate_stripe_link"],
+            }
         cart = store.get_cart(state["customer_id"])
         if checkout_link_builder:
             url = checkout_link_builder(state["customer_id"], cart)
@@ -247,7 +309,12 @@ def build_agent_graph(
                 f"({'Disponible' if q.available else 'Sin stock suficiente'})"
                 for q in quotes
             ]
-            reply = "Estado actual en catálogo oficial:\n" + "\n".join(lines)
+            prefix = (
+                f"{state['hybrid_answer_context']}\n\n"
+                if state.get("hybrid_answer_context")
+                else "Estado actual en catálogo oficial:\n"
+            )
+            reply = prefix + "\n".join(lines)
         else:
             policies = state.get("rag_hits", {}).get("policies", [])
             if policies:
@@ -263,6 +330,11 @@ def build_agent_graph(
         }
 
     # --- Routing condicional ---
+    def route_after_security(state: AgentGraphState) -> str:
+        if not state.get("security_passed", True):
+            return "synthesize_response"
+        return "ingest_and_load_memory"
+
     def route_after_classify(state: AgentGraphState) -> str:
         intent = state["classification"]["intent"]
         if intent == "blocked":
@@ -275,6 +347,8 @@ def build_agent_graph(
             return "checkout_gate"
         if intent == "cart_action":
             return "cart_manager"
+        if OPEN_QUESTION_PATTERN.search(state["text"]):
+            return "hybrid_llm_rag_answer"
         return "rag_product_lookup"
 
     def route_after_confirmation(state: AgentGraphState) -> str:
@@ -283,9 +357,11 @@ def build_agent_graph(
         return "synthesize_response"
 
     builder = StateGraph(AgentGraphState)
+    builder.add_node("security_guard", security_guard)
     builder.add_node("ingest_and_load_memory", ingest_and_load_memory)
     builder.add_node("classify_intent", classify_intent)
     builder.add_node("rag_product_lookup", rag_product_lookup)
+    builder.add_node("hybrid_llm_rag_answer", hybrid_llm_rag_answer)
     builder.add_node("cart_manager", cart_manager)
     builder.add_node("checkout_gate", checkout_gate)
     builder.add_node("verify_live_stock", verify_live_stock)
@@ -294,10 +370,12 @@ def build_agent_graph(
     builder.add_node("human_handoff", human_handoff)
     builder.add_node("synthesize_response", synthesize_response)
 
-    builder.add_edge(START, "ingest_and_load_memory")
+    builder.add_edge(START, "security_guard")
+    builder.add_conditional_edges("security_guard", route_after_security)
     builder.add_edge("ingest_and_load_memory", "classify_intent")
     builder.add_conditional_edges("classify_intent", route_after_classify)
     builder.add_edge("rag_product_lookup", "verify_live_stock")
+    builder.add_edge("hybrid_llm_rag_answer", "verify_live_stock")
     builder.add_edge("cart_manager", "verify_live_stock")
     builder.add_edge("checkout_gate", "verify_live_stock")
     builder.add_edge("verify_live_stock", "human_confirmation_check")
@@ -315,6 +393,7 @@ async def run_agent_turn(
     store: AgentStateStore = store_singleton,
     node_delay_seconds: float = 0.0,
     checkout_link_builder: Callable[[str, dict[str, float]], str] | None = None,
+    auth_scopes: list[str] | None = None,
 ) -> AgentRunResponse:
     """
     Ejecuta el grafo usando .astream(..., stream_mode='updates') para garantizar
@@ -328,6 +407,7 @@ async def run_agent_turn(
         checkout_link_builder=checkout_link_builder,
     )
 
+    effective_scopes = auth_scopes if auth_scopes is not None else ["chat:write"]
     store.init_run(run_id, msg.thread_id, msg.customer_id, msg.channel)
     config = {"configurable": {"thread_id": msg.thread_id}}
     initial_state: AgentGraphState = {
@@ -336,6 +416,7 @@ async def run_agent_turn(
         "thread_id": msg.thread_id,
         "customer_id": msg.customer_id,
         "text": msg.text,
+        "auth_scopes": effective_scopes,
         "visited_nodes": [],
     }
 
@@ -359,6 +440,8 @@ async def run_agent_turn(
         thread_id=msg.thread_id,
         intent=final_state["classification"]["intent"],
         reply=final_state.get("reply", ""),
+        security_passed=bool(final_state.get("security_passed", True)),
+        auth_scopes=effective_scopes,
         verified_quotes=quotes,
         checkout_url=final_state.get("checkout_url"),
         handoff_triggered=bool(final_state.get("handoff_triggered", False)),

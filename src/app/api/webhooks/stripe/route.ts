@@ -56,6 +56,23 @@ export async function POST(request: Request) {
         const pi = event.data.object as Stripe.PaymentIntent;
         const orderId = pi.metadata?.order_id;
 
+        // Verificador 5: comprobar amount_received === expected_amount_cents
+        const receivedCents =
+          typeof pi.amount_received === "number" ? pi.amount_received : pi.amount;
+        const metaExpected = pi.metadata?.calculated_cents
+          ? Number.parseInt(pi.metadata.calculated_cents, 10)
+          : pi.amount;
+
+        if (!Number.isFinite(metaExpected) || receivedCents !== metaExpected || receivedCents <= 0) {
+          console.error(
+            `[stripe-webhook] Anomalía de importe en ${pi.id}: received=${receivedCents}, expected=${metaExpected}`
+          );
+          return NextResponse.json(
+            { error: "Anomalía de importe: amount_received no coincide con expected_amount_cents." },
+            { status: 400 }
+          );
+        }
+
         if (orderId) {
           const result = await repo.confirmOrderAndDecrementStock({
             eventId: event.id,

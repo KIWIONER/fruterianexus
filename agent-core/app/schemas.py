@@ -69,6 +69,8 @@ class AgentRunResponse(BaseModel):
     thread_id: str
     intent: IntentType
     reply: str
+    security_passed: bool = True
+    auth_scopes: list[str] = Field(default_factory=list)
     verified_quotes: list[VerifiedProductQuote] = Field(default_factory=list)
     checkout_url: str | None = None
     handoff_triggered: bool = False

@@ -136,21 +136,24 @@ def test_automation_worker_gdpr_commercial_window_and_concurrency():
 
 
 def test_internal_secret_enforcement(monkeypatch):
-    """OWASP A01: Endpoints internos exigen X-Internal-Secret cuando está configurado."""
+    """OWASP A01: Endpoints internos exigen Bearer OAuth 2.1 con scope adecuado."""
     from fastapi.testclient import TestClient
+    from app.auth_oauth import mint_oauth_token
     from app.main import app
 
-    monkeypatch.setenv("AGENT_INTERNAL_SECRET", "super_secret_internal_123")
+    monkeypatch.setenv("OAUTH_JWT_SECRET", "super_secret_oauth_123")
     client = TestClient(app)
 
     res_no_hdr = client.post("/api/agent/index")
     assert res_no_hdr.status_code == 401
 
-    res_bad_hdr = client.post("/api/agent/index", headers={"X-Internal-Secret": "wrong"})
-    assert res_bad_hdr.status_code == 401
+    bad_scope = mint_oauth_token(sub="web:test", scopes=["chat:write"])
+    res_bad_scope = client.post("/api/agent/index", headers={"Authorization": f"Bearer {bad_scope}"})
+    assert res_bad_scope.status_code == 403
 
+    good_token = mint_oauth_token(sub="system:admin", scopes=["catalog:index"])
     res_ok = client.post(
         "/api/agent/index",
-        headers={"X-Internal-Secret": "super_secret_internal_123"},
+        headers={"Authorization": f"Bearer {good_token}"},
     )
     assert res_ok.status_code == 200

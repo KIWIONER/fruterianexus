@@ -18,6 +18,29 @@ STORE_POLICIES = [
     },
 ]
 
+BOX_COMPOSITIONS: dict[str, dict[str, str]] = {
+    "box-1": {
+        "name": "Caja Ensalada Real",
+        "ingredients": "Tomates reliquia, rúcula baby, aguacate Hass y fruta fresca de temporada.",
+    },
+    "box-2": {
+        "name": "Pack Desayuno Vital",
+        "ingredients": "Manzanas Fuji, peras conferencia, naranjas de zumo y plátanos de Canarias.",
+    },
+    "box-3": {
+        "name": "Raíces de Otoño",
+        "ingredients": "Zanahorias dulces, remolacha, boniato y chirivía fresca.",
+    },
+    "box-4": {
+        "name": "Exóticos de la Costa",
+        "ingredients": "Aguacates Hass, mango maduro, papaya y frutos rojos seleccionados.",
+    },
+    "recipe-1": {
+        "name": "Pack Bowl Mediterráneo",
+        "ingredients": "Tomate rama, pepino del huerto, aguacate y limón fresco.",
+    },
+}
+
 
 def load_official_catalog() -> list[dict[str, Any]]:
     """Lee el catálogo oficial compartido desde src/lib/catalog.ts."""

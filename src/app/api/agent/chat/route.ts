@@ -1,16 +1,157 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getInventoryRepository } from "@/lib/repositories/inventory";
+import { getInventoryRepository, type InventoryProduct } from "@/lib/repositories/inventory";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
-import { matchesSemanticSearch } from "@/lib/search";
+import { matchesSemanticSearch, normalizeSearchText } from "@/lib/search";
+import {
+  CHAT_COOKIE_NAME,
+  getOrCreateChatSession,
+  signChatSession,
+} from "@/lib/chat-session";
+import { mintOAuthBearerToken } from "@/lib/oauth-session";
 
-const ChatRequestSchema = z
-  .object({
-    threadId: z.string().min(1).max(128),
-    customerId: z.string().min(1).max(128),
-    text: z.string().trim().min(1).max(2000),
-  })
-  .strict();
+// Solo se acepta el texto del mensaje; customerId y threadId se derivan exclusivamente en servidor
+const ChatRequestSchema = z.object({
+  text: z.string().trim().min(1).max(2000),
+});
+
+const STOPWORDS = new Set([
+  "hola", "buenas", "buenos", "dias", "tardes", "noches", "por", "favor",
+  "cuanto", "cuesta", "cuestan", "vale", "valen", "precio", "precios",
+  "teneis", "tenéis", "hay", "tienen", "quiero", "ponme", "añade", "anade",
+  "agrega", "dame", "necesito", "comprar", "ver", "buscar", "busco",
+  "kilo", "kilos", "kg", "unidad", "unidades", "caja", "cajas",
+  "el", "la", "los", "las", "un", "una", "unos", "unas", "de", "del", "en", "con", "y", "a",
+  "al", "carrito", "cesta", "mi", "tu", "su", "que", "qué", "como", "cómo",
+]);
+
+function extractProductKeywords(rawText: string): string {
+  const norm = normalizeSearchText(rawText).replace(/[^\w\s]/g, " ");
+  const meaningful = norm
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 2 && !STOPWORDS.has(tok) && !/^\d+$/.test(tok));
+  return meaningful.join(" ");
+}
+
+function extractRequestedQuantity(rawText: string): number {
+  const m = rawText.match(/\b(\d+)\b/);
+  if (!m) return 1;
+  const n = Number.parseInt(m[1], 10);
+  return Number.isFinite(n) && n >= 1 && n <= 99 ? n : 1;
+}
+
+function isAddToCartIntent(rawText: string): boolean {
+  const norm = normalizeSearchText(rawText);
+  return /\b(ponme|anade|añade|agrega|dame|quiero comprar|al carrito|a la cesta)\b/.test(norm);
+}
+
+function buildSmartFallbackReply(text: string, products: readonly InventoryProduct[]) {
+  const norm = normalizeSearchText(text);
+
+  // 1. Consultas de horarios / reparto / envío
+  if (/\b(hora|horario|reparto|entrega|envio|zona|tarda|madrid)\b/.test(norm)) {
+    return {
+      intent: "catalog_query",
+      reply:
+        "Repartimos en menos de 24h en Madrid y área metropolitana, de Lunes a Sábado entre las 09:00 y las 20:30. Envío gratuito en pedidos superiores a 35 €.",
+      quotes: [],
+      cartActions: [],
+    };
+  }
+
+  // 2. Consultas de frescura / devolución / garantía
+  if (/\b(frescura|calidad|garantia|devolucion|origen|mal|podrido)\b/.test(norm)) {
+    return {
+      intent: "catalog_query",
+      reply:
+        "Toda nuestra fruta y verdura se recoge cada madrugada de huertas locales. Si algún producto no llega en perfecto estado, lo reponemos gratis o te reembolsamos el importe.",
+      quotes: [],
+      cartActions: [],
+    };
+  }
+
+  // 3. Búsqueda de productos extrayendo palabras clave reales
+  const keywords = extractProductKeywords(text);
+  let matches: InventoryProduct[] = [];
+
+  if (keywords) {
+    matches = products.filter((p) => matchesSemanticSearch(p, keywords)).slice(0, 4);
+    // Si no hubo coincidencia conjunta, buscar por cualquiera de las palabras clave
+    if (matches.length === 0) {
+      const tokens = keywords.split(/\s+/).filter((t) => t.length >= 3);
+      matches = products
+        .filter((p) => tokens.some((tok) => matchesSemanticSearch(p, tok)))
+        .slice(0, 4);
+    }
+  }
+
+  if (matches.length > 0) {
+    const qty = extractRequestedQuantity(text);
+    const wantsToAdd = isAddToCartIntent(text);
+    const first = matches[0];
+
+    const quotes = matches.map((m) => ({
+      product_id: m.id,
+      name: m.name,
+      price_cents: m.priceCents,
+      unit: m.unit,
+      stock_qty: m.stockQty,
+      image: m.image,
+      available: m.inStock && m.stockQty > 0,
+    }));
+
+    if (wantsToAdd && first.inStock && first.stockQty >= qty) {
+      return {
+        intent: "cart_action",
+        reply: `He añadido ${qty} ${first.unit} de ${first.name} (${((first.priceCents * qty) / 100).toFixed(2)} €) a tu cesta.`,
+        quotes,
+        cartActions: [
+          {
+            productId: first.id,
+            name: first.name,
+            priceCents: first.priceCents,
+            unit: first.unit,
+            image: first.image,
+            quantity: qty,
+          },
+        ],
+      };
+    }
+
+    const lines = matches.map(
+      (m) =>
+        `• ${m.name}: ${(m.priceCents / 100).toFixed(2).replace(".", ",")} €/${m.unit} (${
+          m.inStock && m.stockQty > 0 ? `En stock: ${m.stockQty}` : "Agotado"
+        })`
+    );
+    return {
+      intent: "catalog_query",
+      reply: "Esto es lo que tenemos disponible en catálogo oficial:\n" + lines.join("\n"),
+      quotes,
+      cartActions: [],
+    };
+  }
+
+  // 4. Saludo o recomendación general
+  const featured = products.slice(0, 3);
+  return {
+    intent: "catalog_query",
+    reply:
+      "¡Hola! Soy el asistente de Frutería Nexus. Puedo darte precios reales, comprobar stock, añadir productos a tu cesta o informarte sobre envíos.\n\nHoy destacan: " +
+      featured.map((f) => `${f.name} (${(f.priceCents / 100).toFixed(2)} €)`).join(", ") +
+      ".",
+    quotes: featured.map((m) => ({
+      product_id: m.id,
+      name: m.name,
+      price_cents: m.priceCents,
+      unit: m.unit,
+      stock_qty: m.stockQty,
+      image: m.image,
+      available: m.inStock && m.stockQty > 0,
+    })),
+    cartActions: [],
+  };
+}
 
 export async function POST(request: Request) {
   const rl = checkRateLimit(`agent-chat:${getClientIp(request)}`, 30, 60 * 1000);
@@ -33,12 +174,30 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Mensaje inválido." }, { status: 400 });
   }
 
-  const agentCoreUrl = process.env.AGENT_CORE_URL || "http://127.0.0.1:8000";
+  const { session, isNew } = getOrCreateChatSession(request);
 
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (process.env.AGENT_INTERNAL_SECRET) {
-    headers["X-Internal-Secret"] = process.env.AGENT_INTERNAL_SECRET;
-  }
+  const attachSessionCookie = (res: NextResponse) => {
+    if (isNew) {
+      res.cookies.set(CHAT_COOKIE_NAME, signChatSession(session), {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+        path: "/",
+        maxAge: 60 * 60 * 24 * 7,
+      });
+    }
+    return res;
+  };
+
+  const agentCoreUrl = process.env.AGENT_CORE_URL || "http://127.0.0.1:8000";
+  const bearerToken = mintOAuthBearerToken({
+    sub: session.customerId,
+    scopes: ["chat:write"],
+  });
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${bearerToken}`,
+  };
 
   try {
     const upstream = await fetch(`${agentCoreUrl}/api/agent/chat`, {
@@ -46,43 +205,32 @@ export async function POST(request: Request) {
       headers,
       body: JSON.stringify({
         channel: "web",
-        thread_id: parsed.data.threadId,
-        customer_id: parsed.data.customerId,
+        thread_id: session.threadId,
+        customer_id: session.customerId,
         text: parsed.data.text,
       }),
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(4000),
     });
 
     if (upstream.ok) {
       const data = await upstream.json();
-      return NextResponse.json(data);
+      return attachSessionCookie(NextResponse.json(data));
     }
   } catch {
-    // Fallback determinista contra inventario vivo si agent-core Python no está levantado localmente
+    // Fallback inteligente contra inventario vivo si agent-core Python no está levantado
   }
 
   const products = await getInventoryRepository().listActiveProducts();
-  const matches = products
-    .filter((p) => matchesSemanticSearch(p, parsed.data.text))
-    .slice(0, 4);
+  const fallback = buildSmartFallbackReply(parsed.data.text, products);
 
-  const reply =
-    matches.length > 0
-      ? "Productos disponibles en catálogo oficial:\n" +
-        matches
-          .map(
-            (m) =>
-              `- ${m.name}: ${(m.priceCents / 100).toFixed(2)} €/${m.unit} (${
-                m.inStock && m.stockQty > 0 ? "Disponible" : "Agotado"
-              })`
-          )
-          .join("\n")
-      : "¡Hola! Pregúntame por cualquier fruta, verdura, caja semanal o zona de reparto.";
-
-  return NextResponse.json({
-    run_id: "local-fallback",
-    thread_id: parsed.data.threadId,
-    intent: "catalog_query",
-    reply,
-  });
+  return attachSessionCookie(
+    NextResponse.json({
+      run_id: "local-fallback",
+      thread_id: session.threadId,
+      intent: fallback.intent,
+      reply: fallback.reply,
+      quotes: fallback.quotes,
+      cartActions: fallback.cartActions,
+    })
+  );
 }

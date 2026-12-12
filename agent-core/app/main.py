@@ -5,6 +5,7 @@ import uuid
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import PlainTextResponse
 
+from app.auth_oauth import OAuthClaims, require_oauth_scopes
 from app.graph import run_agent_turn
 from app.ocr_pipeline import invoice_ocr_store, stream_invoice_ocr_pipeline
 from app.qdrant_indexer import CatalogQdrantRAG
@@ -13,17 +14,9 @@ from app.store import store_singleton
 
 app = FastAPI(
     title="Frutería Nexus Agent Core",
-    version="1.0.0",
-    description="Agente Comercial IA Multicanal (Web + WhatsApp) con LangGraph y Qdrant",
+    version="2.0.0",
+    description="Agente Comercial IA Multicanal (Web + WhatsApp) con OAuth 2.1, LangGraph y Qdrant",
 )
-
-
-def require_internal_secret(x_internal_secret: str | None = Header(default=None)) -> None:
-    expected = os.getenv("AGENT_INTERNAL_SECRET")
-    if not expected:
-        return
-    if not x_internal_secret or not hmac.compare_digest(x_internal_secret, expected):
-        raise HTTPException(status_code=401, detail="Secreto interno inválido o ausente")
 
 
 @app.get("/health")
@@ -34,20 +27,35 @@ async def health() -> dict[str, str | int]:
     }
 
 
-@app.post("/api/agent/index", dependencies=[Depends(require_internal_secret)])
+@app.post("/api/agent/index", dependencies=[Depends(require_oauth_scopes(["catalog:index"]))])
 async def reindex_catalog() -> dict[str, int]:
     rag = CatalogQdrantRAG(store_singleton)
     indexed = rag.index_catalog()
     return {"indexed_points": indexed}
 
 
-@app.post("/api/agent/chat", response_model=AgentRunResponse, dependencies=[Depends(require_internal_secret)])
-async def agent_chat(msg: ChannelMessage) -> AgentRunResponse:
+@app.post("/api/agent/chat", response_model=AgentRunResponse)
+async def agent_chat(
+    msg: ChannelMessage,
+    claims: OAuthClaims = Depends(require_oauth_scopes(["chat:write"])),
+) -> AgentRunResponse:
+    # Aislamiento estricto: customer_id proviene exclusivamente del claim `sub` verificado
+    safe_msg = ChannelMessage(
+        channel=msg.channel,
+        thread_id=msg.thread_id,
+        customer_id=claims.sub,
+        text=msg.text,
+    )
     run_id = f"run-{uuid.uuid4().hex[:12]}"
-    return await run_agent_turn(msg=msg, run_id=run_id, store=store_singleton)
+    return await run_agent_turn(
+        msg=safe_msg,
+        run_id=run_id,
+        store=store_singleton,
+        auth_scopes=claims.scopes,
+    )
 
 
-@app.get("/api/agent/runs/{run_id}", dependencies=[Depends(require_internal_secret)])
+@app.get("/api/agent/runs/{run_id}", dependencies=[Depends(require_oauth_scopes(["chat:write"]))])
 async def get_run_status(run_id: str) -> dict:
     run = store_singleton.get_run(run_id)
     if not run:
@@ -113,7 +121,7 @@ async def receive_whatsapp_webhook(
     return {"processed": len(responses), "responses": responses}
 
 
-@app.post("/api/ocr/extract", dependencies=[Depends(require_internal_secret)])
+@app.post("/api/ocr/extract", dependencies=[Depends(require_oauth_scopes(["ocr:write"]))])
 async def ocr_extract_invoice(file: UploadFile = File(...)) -> dict:
     raw = await file.read()
     if len(raw) > 10 * 1024 * 1024:
@@ -130,7 +138,7 @@ async def ocr_extract_invoice(file: UploadFile = File(...)) -> dict:
     return latest
 
 
-@app.get("/api/ocr/invoices/{invoice_id}", dependencies=[Depends(require_internal_secret)])
+@app.get("/api/ocr/invoices/{invoice_id}", dependencies=[Depends(require_oauth_scopes(["ocr:read"]))])
 async def ocr_get_invoice(invoice_id: str) -> dict:
     inv = invoice_ocr_store.invoices.get(invoice_id)
     if not inv:

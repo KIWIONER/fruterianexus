@@ -4,6 +4,7 @@ import {
   PricingValidationError,
   calculateServerOrderTotal,
 } from "@/lib/pricing";
+import { POST as createPaymentPOST } from "@/app/api/create-payment/route";
 
 const validCustomer = {
   name: "Lucía Fernández",
@@ -69,5 +70,19 @@ describe("Motor de Precios en Servidor (Zero Trust)", () => {
         customer: validCustomer,
       }).success
     ).toBe(false);
+  });
+
+  it("POST /api/create-payment rechaza con 400 si el cliente envía 'price' en JSON", async () => {
+    const res = await createPaymentPOST(
+      new Request("http://localhost:3000/api/create-payment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: [{ productId: "101", quantity: 2, price: 1 }],
+          customer: validCustomer,
+        }),
+      })
+    );
+    expect(res.status).toBe(400);
   });
 });

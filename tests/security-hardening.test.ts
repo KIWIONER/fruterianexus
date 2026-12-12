@@ -64,4 +64,36 @@ describe("Hardening OWASP Top 10 & LLM10", () => {
     );
     expect(blocked.status).toBe(429);
   });
+
+  it("ignora customerId/threadId del body y emite sesión HttpOnly firmada en servidor", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(
+        new Response(JSON.stringify({ run_id: "r1", thread_id: "web:srv", intent: "catalog_query", reply: "ok" }), {
+          status: 200,
+        })
+      );
+
+    const res = await chatPOST(
+      new Request("http://localhost:3000/api/agent/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-forwarded-for": "10.0.0.99" },
+        body: JSON.stringify({
+          customerId: "wa:34600000000",
+          threadId: "wa:34600000000",
+          text: "hola",
+        }),
+      })
+    );
+
+    expect(res.status).toBe(200);
+    const setCookie = res.headers.get("set-cookie") || "";
+    expect(setCookie).toContain("fn_chat_session=");
+    expect(setCookie.toLowerCase()).toContain("httponly");
+
+    const upstreamBody = JSON.parse((fetchSpy.mock.calls[0][1] as RequestInit).body as string);
+    expect(upstreamBody.customer_id).toMatch(/^web:/);
+    expect(upstreamBody.customer_id).not.toBe("wa:34600000000");
+    expect(upstreamBody.thread_id).toMatch(/^web:/);
+  });
 });

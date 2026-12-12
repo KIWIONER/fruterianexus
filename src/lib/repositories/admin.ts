@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto";
 import { revalidateTag } from "next/cache";
+import { mintOAuthBearerToken } from "@/lib/oauth-session";
 import {
   getInMemoryRepositoryForTests,
   getInventoryRepository,
@@ -68,8 +69,13 @@ export async function triggerCatalogSync(): Promise<{ revalidated: boolean; qdra
   const agentCoreUrl = process.env.AGENT_CORE_URL;
   if (agentCoreUrl) {
     try {
+      const token = mintOAuthBearerToken({
+        sub: "system:admin-sync",
+        scopes: ["catalog:index"],
+      });
       const res = await fetch(`${agentCoreUrl}/api/agent/index`, {
         method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
         signal: AbortSignal.timeout(2500),
       });
       qdrantSynced = res.ok;
