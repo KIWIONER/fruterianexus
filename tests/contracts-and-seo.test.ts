@@ -36,8 +36,6 @@ describe("SEO Técnico, JSON-LD y Contract/Fault Injection (Fase 6)", () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          threadId: "t-chaos-1",
-          customerId: "c-chaos-1",
           text: "Manzana Roja",
         }),
       })
@@ -59,8 +57,6 @@ describe("SEO Técnico, JSON-LD y Contract/Fault Injection (Fase 6)", () => {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-forwarded-for": "10.0.0.77" },
         body: JSON.stringify({
-          threadId: "t-chat-1",
-          customerId: "c-chat-1",
           text: "¿Cuánto cuesta el plátano?",
         }),
       })
@@ -74,8 +70,6 @@ describe("SEO Técnico, JSON-LD y Contract/Fault Injection (Fase 6)", () => {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-forwarded-for": "10.0.0.77" },
         body: JSON.stringify({
-          threadId: "t-chat-1",
-          customerId: "c-chat-1",
           text: "Ponme 2 kilos de manzana roja",
         }),
       })

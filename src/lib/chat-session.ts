@@ -9,12 +9,17 @@ export interface ChatSession {
 }
 
 function getChatSecret(): string {
-  const secret = process.env.CHAT_SESSION_SECRET || process.env.ADMIN_SESSION_SECRET;
-  if (secret) return secret;
-  if (process.env.NODE_ENV === "production") {
-    throw new Error("Falta CHAT_SESSION_SECRET o ADMIN_SESSION_SECRET en producción.");
+  const secret = process.env.CHAT_SESSION_SECRET;
+  if (secret) {
+    if (process.env.NODE_ENV === "production" && secret.length < 32) {
+      throw new Error("CHAT_SESSION_SECRET debe tener al menos 32 caracteres en producción.");
+    }
+    return createHmac("sha256", secret).update("chat:v1").digest("hex");
   }
-  return process.env.STRIPE_SECRET_KEY || "dev_only_chat_session_secret_change_in_prod";
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("Falta CHAT_SESSION_SECRET obligatorio e independiente en producción.");
+  }
+  return "dev_only_chat_session_secret_change_in_prod_v1";
 }
 
 export function signChatSession(session: ChatSession): string {
@@ -79,7 +84,8 @@ export function getOrCreateChatSession(request: Request): {
     session: {
       customerId: `web:${id}`,
       threadId: `web:${id}`,
-      exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 7,
+      // TTL sincronizado exactamente con maxAge de la cookie (24 horas)
+      exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24,
     },
     isNew: true,
   };

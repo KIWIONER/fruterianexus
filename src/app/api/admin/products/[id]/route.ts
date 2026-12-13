@@ -7,6 +7,8 @@ import {
 } from "@/lib/admin-auth";
 import { updateProductAsAdmin } from "@/lib/repositories/admin";
 
+const ProductIdSchema = z.string().trim().min(1).max(120);
+
 const PatchProductSchema = z
   .object({
     priceCents: z.number().int().positive().max(1_000_000).optional(),
@@ -28,15 +30,23 @@ export async function PATCH(
 ) {
   try {
     const session = await requireAdminSession(request);
-    const { id } = await context.params;
+    const { id: rawId } = await context.params;
+    const parsedId = ProductIdSchema.safeParse(rawId);
+    if (!parsedId.success) {
+      return NextResponse.json({ error: "ID de producto inválido." }, { status: 400 });
+    }
+    const id = parsedId.data;
 
-    const rawBody = await request.json();
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      return NextResponse.json({ error: "JSON inválido." }, { status: 400 });
+    }
+
     const parsed = PatchProductSchema.safeParse(rawBody);
     if (!parsed.success) {
-      return NextResponse.json(
-        { error: "Datos de producto inválidos.", details: parsed.error.flatten().fieldErrors },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "Datos de producto inválidos." }, { status: 400 });
     }
 
     const result = await updateProductAsAdmin({

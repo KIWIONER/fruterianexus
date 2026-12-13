@@ -10,6 +10,8 @@ import {
   transitionOrderStatusAsAdmin,
 } from "@/lib/repositories/admin";
 
+const OrderIdSchema = z.string().trim().min(1).max(120);
+
 const PatchOrderSchema = z
   .object({
     status: z.enum([
@@ -31,9 +33,19 @@ export async function PATCH(
 ) {
   try {
     const session = await requireAdminSession(request);
-    const { id } = await context.params;
+    const { id: rawId } = await context.params;
+    const parsedId = OrderIdSchema.safeParse(rawId);
+    if (!parsedId.success) {
+      return NextResponse.json({ error: "ID de pedido inválido." }, { status: 400 });
+    }
+    const id = parsedId.data;
 
-    const rawBody = await request.json();
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      return NextResponse.json({ error: "JSON inválido." }, { status: 400 });
+    }
     const parsed = PatchOrderSchema.safeParse(rawBody);
     if (!parsed.success) {
       return NextResponse.json({ error: "Estado de pedido inválido." }, { status: 400 });

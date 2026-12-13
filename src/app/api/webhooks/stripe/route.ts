@@ -13,7 +13,7 @@ import {
 
 function safeRevalidateCatalog(): void {
   try {
-    revalidateTag("catalog");
+    revalidateTag("catalog", "max");
   } catch {
     // Fuera de contexto de petición Next.js (ej. tests Vitest)
   }

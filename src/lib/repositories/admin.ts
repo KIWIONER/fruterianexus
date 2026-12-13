@@ -59,7 +59,7 @@ export function clearAuditLogsForTests(): void {
 export async function triggerCatalogSync(): Promise<{ revalidated: boolean; qdrantSynced: boolean }> {
   let revalidated = false;
   try {
-    revalidateTag("catalog");
+    revalidateTag("catalog", "max");
     revalidated = true;
   } catch {
     // Fuera de contexto Next.js (ej. Vitest)

@@ -6,8 +6,17 @@ import {
 } from "@/lib/pricing";
 import { getInventoryRepository } from "@/lib/repositories/inventory";
 import { getStripeServer } from "@/lib/stripe";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 export async function POST(request: Request) {
+  const rl = checkRateLimit(`create-payment:${getClientIp(request)}`, 10, 60 * 1000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Demasiados intentos de pago. Espera un minuto." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } }
+    );
+  }
+
   let rawBody: unknown;
   try {
     rawBody = await request.json();
@@ -17,19 +26,20 @@ export async function POST(request: Request) {
 
   const parsed = CreatePaymentRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
-    return NextResponse.json(
-      {
-        error: "Datos de pedido inválidos.",
-        details: parsed.error.flatten().fieldErrors,
-      },
-      { status: 400 }
-    );
+    return NextResponse.json({ error: "Datos de pedido inválidos." }, { status: 400 });
   }
 
   try {
     const { items, customer } = parsed.data;
     const repo = getInventoryRepository();
     const { lineItems, totalCents } = await calculateLiveOrderTotal(items, repo);
+
+    if (!Number.isInteger(totalCents) || totalCents < 50) {
+      return NextResponse.json(
+        { error: "El importe mínimo del pedido es de 0,50 €." },
+        { status: 400 }
+      );
+    }
 
     // 1. Persistir pedido en estado pending_payment antes de abrir Stripe
     const order = await repo.createPendingOrder({

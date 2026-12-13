@@ -43,6 +43,12 @@ export function ChatWidget({ onAddProduct }: ChatWidgetProps) {
   ]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const msgSeqRef = useRef(0);
+
+  function nextMsgId(prefix: string): string {
+    msgSeqRef.current += 1;
+    return `${prefix}-${msgSeqRef.current}`;
+  }
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -54,7 +60,7 @@ export function ChatWidget({ onAddProduct }: ChatWidgetProps) {
     const trimmed = textToSend.trim();
     if (!trimmed || loading) return;
 
-    const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", text: trimmed };
+    const userMsg: ChatMessage = { id: nextMsgId("u"), role: "user", text: trimmed };
     setMessages((prev) => [...prev, userMsg]);
     setInput("");
     setLoading(true);
@@ -73,7 +79,7 @@ export function ChatWidget({ onAddProduct }: ChatWidgetProps) {
         setMessages((prev) => [
           ...prev,
           {
-            id: `err-${Date.now()}`,
+            id: nextMsgId("err"),
             role: "assistant",
             text: data.error || "No pude procesar tu consulta ahora mismo.",
           },
@@ -98,7 +104,7 @@ export function ChatWidget({ onAddProduct }: ChatWidgetProps) {
       setMessages((prev) => [
         ...prev,
         {
-          id: `a-${Date.now()}`,
+          id: nextMsgId("a"),
           role: "assistant",
           text: data.reply || "No pude procesar tu consulta ahora mismo.",
           quotes: Array.isArray(data.quotes) ? data.quotes : undefined,
@@ -108,7 +114,7 @@ export function ChatWidget({ onAddProduct }: ChatWidgetProps) {
       setMessages((prev) => [
         ...prev,
         {
-          id: `err-${Date.now()}`,
+          id: nextMsgId("err"),
           role: "assistant",
           text: "Error de conexión con el asistente. Inténtalo de nuevo.",
         },

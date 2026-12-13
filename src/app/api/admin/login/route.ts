@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { ADMIN_COOKIE_NAME, signAdminSessionToken } from "@/lib/admin-auth";
@@ -6,12 +7,19 @@ import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 const LoginSchema = z
   .object({
     email: z.string().trim().email(),
-    password: z.string().min(4).max(128),
+    password: z.string().min(1).max(128),
   })
   .strict();
 
+function safeCompare(a: string, b: string): boolean {
+  const hashA = crypto.createHash("sha256").update(a, "utf8").digest();
+  const hashB = crypto.createHash("sha256").update(b, "utf8").digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
 export async function POST(request: Request) {
-  const rl = checkRateLimit(`admin-login:${getClientIp(request)}`, 10, 5 * 60 * 1000);
+  const ip = getClientIp(request);
+  const rl = checkRateLimit(`admin-login:${ip}`, 8, 60 * 1000);
   if (!rl.allowed) {
     return NextResponse.json(
       { error: "Demasiados intentos de acceso. Inténtalo más tarde." },
@@ -31,23 +39,26 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Credenciales inválidas." }, { status: 400 });
   }
 
-  const expectedEmail = process.env.ADMIN_EMAIL || "admin@fruterianexus.com";
-  const expectedPassword =
-    process.env.ADMIN_PASSWORD ||
-    (process.env.NODE_ENV === "production" ? "" : "nexus-admin-2026");
+  const isProd = process.env.NODE_ENV === "production";
+  const rawEmail = process.env.ADMIN_EMAIL?.trim() || "";
+  const rawPassword = process.env.ADMIN_PASSWORD?.trim() || "";
 
-  if (!expectedPassword) {
+  if (isProd && (rawEmail.length === 0 || rawPassword.length < 16)) {
     return NextResponse.json(
-      { error: "Configuración de seguridad admin incompleta en producción." },
-      { status: 500 }
+      { error: "Servicio de autenticación temporalmente no disponible." },
+      { status: 503 }
     );
   }
 
-  if (
-    parsed.data.email.toLowerCase() !== expectedEmail.toLowerCase() ||
-    parsed.data.password !== expectedPassword
-  ) {
-    return NextResponse.json({ error: "Email o contraseña incorrectos." }, { status: 401 });
+  const expectedEmail = rawEmail || "admin@fruterianexus.com";
+  const expectedPassword = rawPassword || "nexus-admin-2026";
+
+  const emailOk = safeCompare(parsed.data.email.toLowerCase(), expectedEmail.toLowerCase());
+  const passOk = safeCompare(parsed.data.password, expectedPassword);
+
+  if (!emailOk || !passOk) {
+    console.warn("[admin-login] Intento fallido desde IP:", ip);
+    return NextResponse.json({ error: "Credenciales inválidas." }, { status: 401 });
   }
 
   const token = signAdminSessionToken({
@@ -62,8 +73,8 @@ export async function POST(request: Request) {
   });
   response.cookies.set(ADMIN_COOKIE_NAME, token, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
+    secure: isProd,
+    sameSite: "strict",
     path: "/",
     maxAge: 60 * 60 * 8,
   });

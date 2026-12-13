@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import {
   ForbiddenAdminError,
   UnauthorizedAdminError,
@@ -9,6 +10,12 @@ import {
   approveInvoiceAndApplyStock,
 } from "@/lib/repositories/invoices";
 
+const ApproveInvoiceSchema = z
+  .object({
+    confirmMathOverride: z.boolean().optional(),
+  })
+  .strict();
+
 export async function POST(
   request: Request,
   context: { params: Promise<{ id: string }> }
@@ -17,11 +24,19 @@ export async function POST(
     const session = await requireAdminSession(request);
     const { id } = await context.params;
     let confirmMathOverride = false;
-    try {
-      const body = await request.json();
-      confirmMathOverride = Boolean(body?.confirmMathOverride);
-    } catch {
-      // Cuerpo opcional
+    const rawText = await request.text();
+    if (rawText.trim()) {
+      let body: unknown;
+      try {
+        body = JSON.parse(rawText);
+      } catch {
+        return NextResponse.json({ error: "JSON inválido." }, { status: 400 });
+      }
+      const parsed = ApproveInvoiceSchema.safeParse(body);
+      if (!parsed.success) {
+        return NextResponse.json({ error: "Payload inválido." }, { status: 400 });
+      }
+      confirmMathOverride = Boolean(parsed.data.confirmMathOverride);
     }
 
     const invoice = await approveInvoiceAndApplyStock({

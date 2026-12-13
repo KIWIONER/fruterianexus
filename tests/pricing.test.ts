@@ -72,11 +72,11 @@ describe("Motor de Precios en Servidor (Zero Trust)", () => {
     ).toBe(false);
   });
 
-  it("POST /api/create-payment rechaza con 400 si el cliente envía 'price' en JSON", async () => {
+  it("POST /api/create-payment rechaza con 400 sin exponer 'details' si el cliente envía 'price' y aplica rate limit 429", async () => {
     const res = await createPaymentPOST(
       new Request("http://localhost:3000/api/create-payment", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-forwarded-for": "10.0.0.21" },
         body: JSON.stringify({
           items: [{ productId: "101", quantity: 2, price: 1 }],
           customer: validCustomer,
@@ -84,5 +84,27 @@ describe("Motor de Precios en Servidor (Zero Trust)", () => {
       })
     );
     expect(res.status).toBe(400);
+    const json = await res.json();
+    expect(json).toEqual({ error: "Datos de pedido inválidos." });
+
+    for (let i = 0; i < 9; i++) {
+      await createPaymentPOST(
+        new Request("http://localhost:3000/api/create-payment", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-forwarded-for": "10.0.0.21" },
+          body: JSON.stringify({ items: [], customer: validCustomer }),
+        })
+      );
+    }
+
+    const blocked = await createPaymentPOST(
+      new Request("http://localhost:3000/api/create-payment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-forwarded-for": "10.0.0.21" },
+        body: JSON.stringify({ items: [], customer: validCustomer }),
+      })
+    );
+    expect(blocked.status).toBe(429);
+    expect(await blocked.json()).toEqual({ error: "Demasiados intentos de pago. Espera un minuto." });
   });
 });

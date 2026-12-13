@@ -14,14 +14,16 @@ export const ADMIN_COOKIE_NAME = "fn_admin_session";
 
 function getSessionSecret(): string {
   const secret = process.env.ADMIN_SESSION_SECRET;
-  if (secret) return secret;
+  if (secret) {
+    if (process.env.NODE_ENV === "production" && secret.length < 32) {
+      throw new Error("ADMIN_SESSION_SECRET debe tener al menos 32 caracteres en producción.");
+    }
+    return createHmac("sha256", secret).update("admin:v1").digest("hex");
+  }
   if (process.env.NODE_ENV === "production") {
     throw new Error("Falta ADMIN_SESSION_SECRET obligatorio en producción.");
   }
-  return (
-    process.env.STRIPE_SECRET_KEY ||
-    "dev_only_admin_session_secret_change_in_prod"
-  );
+  return "dev_only_admin_session_secret_change_in_prod_v1";
 }
 
 export function signAdminSessionToken(session: Omit<AdminSession, "exp">, ttlSeconds = 60 * 60 * 8): string {

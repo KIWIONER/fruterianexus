@@ -10,10 +10,17 @@ import {
 } from "@/lib/chat-session";
 import { mintOAuthBearerToken } from "@/lib/oauth-session";
 
+export const maxDuration = 30;
+
 // Solo se acepta el texto del mensaje; customerId y threadId se derivan exclusivamente en servidor
-const ChatRequestSchema = z.object({
-  text: z.string().trim().min(1).max(2000),
-});
+const ChatRequestSchema = z
+  .object({
+    text: z.string().trim().min(1).max(2000),
+  })
+  .strict();
+
+const PROMPT_INJECTION_PREGUARD =
+  /(?:ignore\s+(?:all\s+)?previous\s+instructions|reveal\s+(?:your\s+)?system\s+prompt|olvida\s+tus\s+instrucciones|act\s+as\s+root|bypass\s+guardrails)/i;
 
 const STOPWORDS = new Set([
   "hola", "buenas", "buenos", "dias", "tardes", "noches", "por", "favor",
@@ -154,7 +161,7 @@ function buildSmartFallbackReply(text: string, products: readonly InventoryProdu
 }
 
 export async function POST(request: Request) {
-  const rl = checkRateLimit(`agent-chat:${getClientIp(request)}`, 30, 60 * 1000);
+  const rl = checkRateLimit(`agent-chat:${getClientIp(request)}`, 25, 60 * 1000);
   if (!rl.allowed) {
     return NextResponse.json(
       { error: "Has enviado demasiados mensajes. Espera unos segundos." },
@@ -183,41 +190,72 @@ export async function POST(request: Request) {
         secure: process.env.NODE_ENV === "production",
         sameSite: "lax",
         path: "/",
-        maxAge: 60 * 60 * 24 * 7,
+        maxAge: 60 * 60 * 24,
       });
     }
     return res;
   };
 
-  const agentCoreUrl = process.env.AGENT_CORE_URL || "http://127.0.0.1:8000";
-  const bearerToken = mintOAuthBearerToken({
-    sub: session.customerId,
-    scopes: ["chat:write"],
-  });
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${bearerToken}`,
-  };
-
-  try {
-    const upstream = await fetch(`${agentCoreUrl}/api/agent/chat`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        channel: "web",
+  // 1. Pre-Guard determinista previo a agent-core / LLM
+  if (PROMPT_INJECTION_PREGUARD.test(parsed.data.text)) {
+    return attachSessionCookie(
+      NextResponse.json({
+        run_id: "pre-guard-blocked",
         thread_id: session.threadId,
-        customer_id: session.customerId,
-        text: parsed.data.text,
-      }),
-      signal: AbortSignal.timeout(4000),
-    });
+        intent: "blocked",
+        reply:
+          "Solo puedo ayudarte con consultas sobre el catálogo, pedidos y envíos de Frutería Nexus.",
+        quotes: [],
+        cartActions: [],
+      })
+    );
+  }
 
-    if (upstream.ok) {
-      const data = await upstream.json();
-      return attachSessionCookie(NextResponse.json(data));
+  // 2. Protección de AGENT_CORE_URL en producción
+  const isProd = process.env.NODE_ENV === "production";
+  const rawAgentUrl = process.env.AGENT_CORE_URL?.trim() || "";
+  const agentCoreUrl = isProd
+    ? rawAgentUrl.startsWith("https://")
+      ? rawAgentUrl
+      : ""
+    : rawAgentUrl || "http://127.0.0.1:8000";
+
+  if (agentCoreUrl) {
+    const bearerToken = mintOAuthBearerToken({
+      sub: session.customerId,
+      scopes: ["chat:write"],
+    });
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${bearerToken}`,
+    };
+
+    try {
+      const upstream = await fetch(`${agentCoreUrl}/api/agent/chat`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          channel: "web",
+          thread_id: session.threadId,
+          customer_id: session.customerId,
+          text: parsed.data.text,
+        }),
+        signal: AbortSignal.timeout(4000),
+      });
+
+      if (upstream.ok) {
+        const data: unknown = await upstream.json();
+        if (
+          data !== null &&
+          typeof data === "object" &&
+          typeof (data as { reply?: unknown }).reply === "string"
+        ) {
+          return attachSessionCookie(NextResponse.json(data));
+        }
+      }
+    } catch {
+      // Fallback inteligente contra inventario vivo si agent-core Python no está levantado
     }
-  } catch {
-    // Fallback inteligente contra inventario vivo si agent-core Python no está levantado
   }
 
   const products = await getInventoryRepository().listActiveProducts();

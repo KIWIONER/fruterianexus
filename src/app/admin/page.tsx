@@ -5,17 +5,24 @@ import { AdminDashboardClient } from "@/components/AdminDashboardClient";
 export const dynamic = "force-dynamic";
 
 export default async function AdminPage() {
+  let adminEmail: string | undefined;
+  let initialData: Awaited<ReturnType<typeof getAdminOverviewData>> | undefined;
+  let authenticated = false;
+
   try {
     const session = await requireAdminSession();
-    const data = await getAdminOverviewData();
-    return (
-      <AdminDashboardClient
-        initialAuthenticated={true}
-        adminEmail={session.email}
-        initialData={data}
-      />
-    );
+    initialData = await getAdminOverviewData();
+    adminEmail = session.email;
+    authenticated = true;
   } catch {
-    return <AdminDashboardClient initialAuthenticated={false} />;
+    authenticated = false;
   }
+
+  return (
+    <AdminDashboardClient
+      initialAuthenticated={authenticated}
+      adminEmail={adminEmail}
+      initialData={initialData}
+    />
+  );
 }
