@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -69,13 +70,26 @@ const RULES = [
   },
 ];
 
+function isGitIgnoredAndUntracked(relPath) {
+  try {
+    const tracked = execFileSync('git', ['ls-files', '--', relPath], { cwd: ROOT, encoding: 'utf8' }).trim();
+    if (tracked.length > 0) return false;
+    execFileSync('git', ['check-ignore', '-q', '--', relPath], { cwd: ROOT });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function scanFile(filePath) {
   const relPath = path.relative(ROOT, filePath).replace(/\\/g, '/');
   if (IGNORE_FILES.has(relPath)) return;
 
   const baseName = path.basename(filePath);
   if (baseName.startsWith('.env') && baseName !== '.env.example') {
-    addFinding('HIGH', '4.1-ENV-FILE', filePath, 1, 'Archivo .env presente en disco. Verificar que esté en .gitignore y fuera de Git.');
+    if (!isGitIgnoredAndUntracked(relPath)) {
+      addFinding('HIGH', '4.1-ENV-FILE', filePath, 1, 'Archivo .env presente en disco sin estar ignorado o rastreado por Git.');
+    }
     return;
   }
 

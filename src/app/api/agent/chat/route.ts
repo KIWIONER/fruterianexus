@@ -240,7 +240,7 @@ export async function POST(request: Request) {
           customer_id: session.customerId,
           text: parsed.data.text,
         }),
-        signal: AbortSignal.timeout(4000),
+        signal: AbortSignal.timeout(15000),
       });
 
       if (upstream.ok) {
@@ -250,7 +250,55 @@ export async function POST(request: Request) {
           typeof data === "object" &&
           typeof (data as { reply?: unknown }).reply === "string"
         ) {
-          return attachSessionCookie(NextResponse.json(data));
+          const payload = data as {
+            run_id?: string;
+            thread_id?: string;
+            intent?: string;
+            reply: string;
+            quotes?: unknown[];
+            verified_quotes?: Array<{
+              product_id: string;
+              name: string;
+              price_cents: number;
+              unit: string;
+              requested_qty?: number;
+              available: boolean;
+            }>;
+            cartActions?: unknown[];
+            [key: string]: unknown;
+          };
+          const verifiedQuotes = Array.isArray(payload.verified_quotes)
+            ? payload.verified_quotes
+            : [];
+          const normalizedQuotes = Array.isArray(payload.quotes)
+            ? payload.quotes
+            : verifiedQuotes.map((q) => ({
+                product_id: q.product_id,
+                name: q.name,
+                price_cents: q.price_cents,
+                unit: q.unit,
+                available: q.available,
+              }));
+          const normalizedCartActions = Array.isArray(payload.cartActions)
+            ? payload.cartActions
+            : payload.intent === "cart_action"
+              ? verifiedQuotes
+                  .filter((q) => q.available)
+                  .map((q) => ({
+                    productId: q.product_id,
+                    name: q.name,
+                    priceCents: q.price_cents,
+                    unit: q.unit,
+                    quantity: q.requested_qty ?? 1,
+                  }))
+              : [];
+          return attachSessionCookie(
+            NextResponse.json({
+              ...payload,
+              quotes: normalizedQuotes,
+              cartActions: normalizedCartActions,
+            })
+          );
         }
       }
     } catch {

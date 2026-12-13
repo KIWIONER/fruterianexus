@@ -6,7 +6,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, PointStruct, VectorParams
 from app.store import STORE_POLICIES, AgentStateStore
 
-COLLECTION_NAME = "fruteria_catalog"
+COLLECTION_NAME = os.getenv("QDRANT_COLLECTION", "qdrant-fruterianexus")
 VECTOR_SIZE = 64
 
 
@@ -100,4 +100,32 @@ class CatalogQdrantRAG:
             for p in STORE_POLICIES
             if any(k in q_lower for k in ("hora", "reparto", "entrega", "envío", "envio", "frescura", "zona"))
         ]
+
+        if self.client and (not products or not policies):
+            try:
+                hits = self.client.query_points(
+                    collection_name=COLLECTION_NAME,
+                    query=_deterministic_embedding(query),
+                    limit=5,
+                    score_threshold=0.65,
+                ).points
+                seen_prod_ids = {p["id"] for p in products}
+                seen_policy_titles = {p["title"] for p in policies}
+                for hit in hits:
+                    payload = hit.payload or {}
+                    kind = payload.get("kind")
+                    if kind == "product" and not products:
+                        pid = payload.get("product_id")
+                        if pid and pid in self.store.catalog and pid not in seen_prod_ids:
+                            products.append(self.store.catalog[pid])
+                            seen_prod_ids.add(pid)
+                    elif kind == "policy" and not policies:
+                        title = payload.get("title")
+                        text = payload.get("text")
+                        if title and text and title not in seen_policy_titles:
+                            policies.append({"title": title, "text": text})
+                            seen_policy_titles.add(title)
+            except Exception:
+                pass
+
         return {"products": products, "policies": policies}

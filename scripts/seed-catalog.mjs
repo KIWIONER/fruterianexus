@@ -2,12 +2,17 @@
  * Script idempotente de inicialización de índices y seed del catálogo hacia MongoDB.
  * Uso: node scripts/seed-catalog.mjs
  */
+import dns from "node:dns";
 import fs from "fs";
 import path from "path";
 import { MongoClient } from "mongodb";
 
 const uri = process.env.MONGODB_URI;
 const dbName = process.env.MONGODB_DB_NAME || "fruteria_nexus";
+
+if (uri && uri.startsWith("mongodb+srv://") && process.platform === "win32") {
+  dns.setServers(["8.8.8.8", "1.1.1.1"]);
+}
 
 if (!uri) {
   console.error("Falta MONGODB_URI en el entorno.");

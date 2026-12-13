@@ -6,6 +6,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from app.classifiers import INJECTION_PATTERNS, classify_full_message
+from app.llm_engine import synthesize_with_llm
 from app.qdrant_indexer import CatalogQdrantRAG
 from app.schemas import (
     AgentRunResponse,
@@ -45,8 +46,8 @@ class AgentGraphState(TypedDict, total=False):
     visited_nodes: list[str]
 
 
-OPEN_QUESTION_PATTERN = re.compile(
-    r"(?i)\b(qu[eé]\s+lleva|ingredientes|contiene|compone|recomienda|propiedades|beneficios|para\s+qu[eé]\s+sirve)\b"
+DIRECT_PRICE_STOCK_PATTERN = re.compile(
+    r"(?i)^\s*¿?\s*(?:cu[aá]nto\s+(?:cuesta|vale)|qu[eé]\s+precio\s+tiene|precio\s+(?:de|del|de\s+la)|hay\s+stock\s+de|ten[eé]is\s+stock\s+de|stock\s+de)\b"
 )
 
 
@@ -126,6 +127,21 @@ def build_agent_graph(
                 matched_compositions.append(f"{info['name']} incluye: {info['ingredients']}")
                 if comp_id in store.catalog and comp_id not in [p["id"] for p in hits["products"]]:
                     hits["products"].append(store.catalog[comp_id])
+
+        if not hits["products"] and not hits["policies"] and not matched_compositions:
+            wants_fruit = any(k in q_lower for k in ("zumo", "zumos", "batido", "batidos", "smoothie", "fruta", "frutas"))
+            candidates = [
+                p
+                for p in store.catalog.values()
+                if p.get("inStock", True)
+                and p.get("stockQty", 0) > 0
+                and (p.get("category") == "frutas" if wants_fruit else p.get("category") in ("frutas", "verduras", "cajas"))
+            ][:8]
+            hits["products"].extend(candidates)
+            if candidates:
+                matched_compositions.append(
+                    "Productos frescos disponibles en Frutería Nexus para responder al cliente."
+                )
 
         context_text = " ".join(matched_compositions) if matched_compositions else None
         return {
@@ -314,13 +330,31 @@ def build_agent_graph(
                 if state.get("hybrid_answer_context")
                 else "Estado actual en catálogo oficial:\n"
             )
-            reply = prefix + "\n".join(lines)
+            deterministic_reply = prefix + "\n".join(lines)
+
+            # Si estamos en el carril híbrido y hay motor LLM configurado, sintetizar con verificador post-LLM
+            if state.get("hybrid_answer_context") is not None or "hybrid_llm_rag_answer" in state.get("visited_nodes", []):
+                llm_reply = await synthesize_with_llm(
+                    question=state["text"],
+                    hybrid_context=state.get("hybrid_answer_context"),
+                    verified_quotes=quotes,
+                    system_guardrail=SYSTEM_PRICING_GUARDRAIL,
+                )
+                reply = llm_reply or deterministic_reply
+            else:
+                reply = deterministic_reply
         else:
             policies = state.get("rag_hits", {}).get("policies", [])
             if policies:
                 reply = " ".join(p["text"] for p in policies)
             else:
-                reply = (
+                llm_reply = await synthesize_with_llm(
+                    question=state["text"],
+                    hybrid_context=state.get("hybrid_answer_context") or "Catálogo de frutas, verduras, cajas semanales y packs de recetas.",
+                    verified_quotes=[],
+                    system_guardrail=SYSTEM_PRICING_GUARDRAIL,
+                )
+                reply = llm_reply or (
                     "¿Qué fruta o verdura fresca te gustaría buscar o añadir a tu cesta hoy?"
                 )
 
@@ -347,9 +381,9 @@ def build_agent_graph(
             return "checkout_gate"
         if intent == "cart_action":
             return "cart_manager"
-        if OPEN_QUESTION_PATTERN.search(state["text"]):
-            return "hybrid_llm_rag_answer"
-        return "rag_product_lookup"
+        if DIRECT_PRICE_STOCK_PATTERN.search(state["text"]):
+            return "rag_product_lookup"
+        return "hybrid_llm_rag_answer"
 
     def route_after_confirmation(state: AgentGraphState) -> str:
         if state.get("confirmation_ok"):
