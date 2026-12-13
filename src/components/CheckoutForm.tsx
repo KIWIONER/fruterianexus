@@ -3,8 +3,9 @@
 import React, { useState } from "react";
 import { loadStripe } from "@stripe/stripe-js";
 import { Elements, CardElement, useStripe, useElements } from "@stripe/react-stripe-js";
-import { Lock, CheckCircle2, AlertCircle, ArrowLeft } from "lucide-react";
+import { Lock, CheckCircle2, AlertCircle, ArrowLeft, CalendarClock } from "lucide-react";
 import { formatEuro } from "@/lib/catalog";
+import type { BoxSubscription } from "@/lib/pricing";
 
 const publishableKey = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;
 const stripePromise = publishableKey ? loadStripe(publishableKey) : null;
@@ -28,19 +29,34 @@ type CheckoutStatus =
 interface InnerCheckoutProps {
   items: readonly CartEntry[];
   totalCents: number;
+  subscription?: BoxSubscription | null;
+  defaultCustomer?: {
+    name?: string;
+    email?: string;
+    address?: string;
+    city?: string;
+    zip?: string;
+  };
   onBack: () => void;
   onSuccess: () => void;
 }
 
-function InnerCheckoutForm({ items, totalCents, onBack, onSuccess }: InnerCheckoutProps) {
+function InnerCheckoutForm({
+  items,
+  totalCents,
+  subscription,
+  defaultCustomer,
+  onBack,
+  onSuccess,
+}: InnerCheckoutProps) {
   const stripe = useStripe();
   const elements = useElements();
 
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [address, setAddress] = useState("");
-  const [city, setCity] = useState("");
-  const [zip, setZip] = useState("");
+  const [name, setName] = useState(defaultCustomer?.name ?? "");
+  const [email, setEmail] = useState(defaultCustomer?.email ?? "");
+  const [address, setAddress] = useState(defaultCustomer?.address ?? "");
+  const [city, setCity] = useState(defaultCustomer?.city ?? "");
+  const [zip, setZip] = useState(defaultCustomer?.zip ?? "");
   const [status, setStatus] = useState<CheckoutStatus>("idle");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [verifiedTotalCents, setVerifiedTotalCents] = useState<number>(totalCents);
@@ -63,6 +79,7 @@ function InnerCheckoutForm({ items, totalCents, onBack, onSuccess }: InnerChecko
             address_city: city,
             address_zip: zip,
           },
+          ...(subscription ? { subscription } : {}),
         }),
       });
 
@@ -133,6 +150,16 @@ function InnerCheckoutForm({ items, totalCents, onBack, onSuccess }: InnerChecko
         <ArrowLeft className="h-4 w-4" aria-hidden="true" />
         Volver al carrito
       </button>
+
+      {subscription && (
+        <div className="flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-900">
+          <CalendarClock className="h-4 w-4 shrink-0 text-emerald-800" aria-hidden="true" />
+          <span>
+            Suscripción semanal · {subscription.householdSize} personas · Entrega cada{" "}
+            <strong className="capitalize">{subscription.deliveryDay}</strong>
+          </span>
+        </div>
+      )}
 
       <div className="space-y-3">
         <div>

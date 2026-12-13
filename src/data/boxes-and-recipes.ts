@@ -1,7 +1,53 @@
+export interface BoxContentItem {
+  readonly name: string;
+  readonly baseGrams: number;
+}
+
 export interface BoxHighlight {
   readonly id: string;
   readonly description: string;
   readonly badge: string;
+  readonly baseWeightKg: number;
+  readonly contents: readonly BoxContentItem[];
+}
+
+export function formatWeight(grams: number): string {
+  if (grams >= 1000) {
+    const kg = grams / 1000;
+    return `${Number.isInteger(kg) ? kg : kg.toFixed(1).replace(".", ",")} kg`;
+  }
+  return `${Math.round(grams)} g`;
+}
+
+export function formatPricePerKg(priceCents: number, weightKg: number): string {
+  if (!weightKg || weightKg <= 0) return "";
+  const centsPerKg = Math.round(priceCents / weightKg);
+  const eur = (centsPerKg / 100).toFixed(2).replace(".", ",");
+  return `${eur} €/kg`;
+}
+
+export function getScaledBoxContents(
+  boxId: string,
+  householdSize: "1-2" | "3-4" | "5+" = "1-2"
+): {
+  totalWeightKg: number;
+  totalWeightLabel: string;
+  items: ReadonlyArray<{ name: string; weightLabel: string }>;
+} {
+  const box = BOX_HIGHLIGHTS[boxId];
+  if (!box) {
+    return { totalWeightKg: 4, totalWeightLabel: "4 kg", items: [] };
+  }
+  const factor = householdSize === "3-4" ? 1.5 : householdSize === "5+" ? 2 : 1;
+  const totalWeightKg = box.baseWeightKg * factor;
+  return {
+    totalWeightKg,
+    totalWeightLabel: formatWeight(totalWeightKg * 1000),
+    items: box.contents.map((item) => ({
+      name: item.name,
+      weightLabel: formatWeight(item.baseGrams * factor),
+    })),
+  };
 }
 
 export interface RecipeCardData {
@@ -20,21 +66,52 @@ export const BOX_HIGHLIGHTS: Record<string, BoxHighlight> = {
     id: "box-1",
     description: "Tomates reliquia, rúcula baby, aguacate y fruta fresca de temporada.",
     badge: "MÁS VENDIDA",
+    baseWeightKg: 4,
+    contents: [
+      { name: "Tomate Rama / Reliquia", baseGrams: 1200 },
+      { name: "Aguacate Hass", baseGrams: 600 },
+      { name: "Rúcula baby y brotes", baseGrams: 300 },
+      { name: "Pepino del huerto", baseGrams: 700 },
+      { name: "Manzana y fruta de temporada", baseGrams: 1200 },
+    ],
   },
   "box-2": {
     id: "box-2",
     description: "Manzanas Fuji, peras conferencia, naranjas de zumo y plátanos.",
     badge: "DESAYUNO",
+    baseWeightKg: 4.5,
+    contents: [
+      { name: "Naranja de zumo", baseGrams: 1500 },
+      { name: "Plátano de Canarias", baseGrams: 1000 },
+      { name: "Manzana Fuji / Roja", baseGrams: 1000 },
+      { name: "Pera Conferencia", baseGrams: 750 },
+      { name: "Kiwi verde", baseGrams: 250 },
+    ],
   },
   "box-3": {
     id: "box-3",
     description: "Zanahorias dulces, remolacha, boniato y fruta de otoño.",
     badge: "TEMPORADA",
+    baseWeightKg: 5,
+    contents: [
+      { name: "Patata y boniato dulce", baseGrams: 1800 },
+      { name: "Zanahoria fresca", baseGrams: 1000 },
+      { name: "Remolacha y calabaza", baseGrams: 1000 },
+      { name: "Pera y manzana de temporada", baseGrams: 1200 },
+    ],
   },
   "box-4": {
     id: "box-4",
     description: "Aguacates Hass, mango maduro, papaya y frutos rojos seleccionados.",
     badge: "EXÓTICA",
+    baseWeightKg: 3.5,
+    contents: [
+      { name: "Mango maduro", baseGrams: 900 },
+      { name: "Papaya dulce", baseGrams: 800 },
+      { name: "Aguacate Hass", baseGrams: 700 },
+      { name: "Piña tropical", baseGrams: 700 },
+      { name: "Fresón y frutos rojos", baseGrams: 400 },
+    ],
   },
 };
 

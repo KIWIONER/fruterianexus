@@ -11,10 +11,10 @@ import {
   Check,
   ShieldCheck,
   Truck,
-  Shield,
   Clock,
   Flame,
   Users,
+  User,
   Sparkles,
   Award,
   Star,
@@ -24,8 +24,18 @@ import {
 } from "lucide-react";
 import { formatEuro, type ProductCategory } from "@/lib/catalog";
 import { matchesSemanticSearch } from "@/lib/search";
+import {
+  calculateSubscriptionBoxPriceCents,
+  type BoxSubscription,
+} from "@/lib/pricing";
 import type { InventoryProduct } from "@/lib/repositories/inventory";
-import { BOX_HIGHLIGHTS, RECIPES_DATA, type RecipeCardData } from "@/data/boxes-and-recipes";
+import {
+  BOX_HIGHLIGHTS,
+  RECIPES_DATA,
+  formatPricePerKg,
+  type RecipeCardData,
+} from "@/data/boxes-and-recipes";
+import { BoxSubscriptionPanel, type SubscriptionSelection } from "./BoxSubscriptionPanel";
 import { CartDrawer } from "./CartDrawer";
 import { ChatWidget } from "./ChatWidget";
 import type { CartEntry } from "./CheckoutForm";
@@ -77,6 +87,8 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [cart, setCart] = useState<CartEntry[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerInitialStep, setDrawerInitialStep] = useState<"cart" | "checkout">("cart");
+  const [activeSubscription, setActiveSubscription] = useState<BoxSubscription | null>(null);
   const [recentlyAddedId, setRecentlyAddedId] = useState<string | null>(null);
   const [activeRecipe, setActiveRecipe] = useState<RecipeCardData | null>(null);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
@@ -234,16 +246,19 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
 
           <div className="flex items-center gap-2.5">
             <Link
-              href="/admin"
+              href="/cuenta"
               className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-zinc-700 hover:bg-zinc-100 transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-700"
             >
-              <Shield className="h-4 w-4 text-emerald-800" aria-hidden="true" />
-              <span className="hidden sm:inline">Panel Admin</span>
+              <User className="h-4 w-4 text-emerald-800" aria-hidden="true" />
+              <span className="hidden sm:inline">Mi Cuenta</span>
             </Link>
 
             <button
               type="button"
-              onClick={() => setDrawerOpen(true)}
+              onClick={() => {
+                setDrawerInitialStep("cart");
+                setDrawerOpen(true);
+              }}
               aria-label={`Abrir carrito (${totalItems} productos)`}
               className="relative inline-flex items-center gap-2 rounded-xl bg-emerald-900 px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-emerald-950 transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-700"
             >
@@ -415,19 +430,47 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
                   </div>
                   <div className="flex flex-1 flex-col justify-between p-5">
                     <div>
-                      <h3 className="text-xl font-extrabold text-zinc-900">{box.name}</h3>
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-xl font-extrabold text-zinc-900">{box.name}</h3>
+                        {info && (
+                          <span className="shrink-0 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-extrabold text-emerald-900">
+                            ~{info.baseWeightKg} kg
+                          </span>
+                        )}
+                      </div>
                       <p className="mt-2 text-sm leading-relaxed text-zinc-600">
                         {info?.description || "Selección fresca de fruta y verdura de temporada."}
                       </p>
+                      {info?.contents && (
+                        <ul className="mt-3 space-y-1 text-xs text-zinc-600">
+                          {info.contents.slice(0, 3).map((item) => (
+                            <li key={item.name} className="flex justify-between">
+                              <span>• {item.name}</span>
+                              <span className="font-semibold text-zinc-800">
+                                {item.baseGrams >= 1000
+                                  ? `${item.baseGrams / 1000} kg`
+                                  : `${item.baseGrams} g`}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
                     <div className="mt-5 flex items-center justify-between border-t border-zinc-100 pt-4">
                       <div>
                         <span className="block text-xs font-bold uppercase tracking-wider text-zinc-500">
                           Precio / Caja
                         </span>
-                        <span className="text-2xl font-extrabold text-emerald-900 tabular-nums">
-                          {formatEuro(box.priceCents)}
-                        </span>
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="text-2xl font-extrabold text-emerald-900 tabular-nums">
+                            {formatEuro(box.priceCents)}
+                          </span>
+                          {info && (
+                            <span className="text-xs font-semibold text-zinc-500 tabular-nums">
+                              ({formatPricePerKg(box.priceCents, info.baseWeightKg)})
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <button
                         type="button"
@@ -459,6 +502,34 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
             })}
           </div>
         </section>
+
+        {/* PANEL DE SUSCRIPCIÓN SEMANAL DE CAJAS */}
+        <BoxSubscriptionPanel
+          boxes={boxProducts}
+          boxDescriptions={BOX_HIGHLIGHTS}
+          onProceedToCheckout={({ box, quantity, subscription }: SubscriptionSelection) => {
+            setActiveSubscription(subscription);
+            setCart((prev) => {
+              const filtered = prev.filter((i) => i.productId !== box.id);
+              return [
+                ...filtered,
+                {
+                  productId: box.id,
+                  name: box.name,
+                  priceCents: calculateSubscriptionBoxPriceCents(
+                    box.priceCents,
+                    subscription.householdSize
+                  ),
+                  unit: box.unit,
+                  image: box.image,
+                  quantity,
+                },
+              ];
+            });
+            setDrawerInitialStep("checkout");
+            setDrawerOpen(true);
+          }}
+        />
 
         {/* SECCIÓN CATÁLOGO COMPLETO (PAGINADO Y LIMPIO) */}
         <section
@@ -964,11 +1035,17 @@ export function StorefrontClient({ products }: StorefrontClientProps) {
 
       <CartDrawer
         open={drawerOpen}
+        step={drawerInitialStep}
+        onStepChange={setDrawerInitialStep}
+        subscription={activeSubscription}
         items={cart}
         onClose={() => setDrawerOpen(false)}
         onUpdateQty={updateQty}
         onRemove={removeItem}
-        onClearCart={() => setCart([])}
+        onClearCart={() => {
+          setCart([]);
+          setActiveSubscription(null);
+        }}
       />
 
       <ChatWidget onAddProduct={addEntryFromChat} />

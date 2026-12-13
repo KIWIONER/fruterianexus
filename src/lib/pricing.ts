@@ -19,10 +19,40 @@ export const CustomerShippingSchema = z
   })
   .strict();
 
+export const DELIVERY_DAYS = [
+  "lunes",
+  "martes",
+  "miercoles",
+  "jueves",
+  "viernes",
+  "sabado",
+] as const;
+
+export type DeliveryDay = (typeof DELIVERY_DAYS)[number];
+
+export const BoxSubscriptionSchema = z
+  .object({
+    householdSize: z.enum(["1-2", "3-4", "5+"]),
+    deliveryDay: z.enum(DELIVERY_DAYS),
+  })
+  .strict();
+
+export type BoxSubscription = z.infer<typeof BoxSubscriptionSchema>;
+
+export function calculateSubscriptionBoxPriceCents(
+  basePriceCents: number,
+  householdSize: BoxSubscription["householdSize"]
+): number {
+  if (householdSize === "3-4") return Math.round(basePriceCents * 1.5);
+  if (householdSize === "5+") return basePriceCents * 2;
+  return basePriceCents;
+}
+
 export const CreatePaymentRequestSchema = z
   .object({
     items: z.array(CheckoutItemSchema).min(1).max(50),
     customer: CustomerShippingSchema,
+    subscription: BoxSubscriptionSchema.optional(),
   })
   .strict();
 
@@ -98,7 +128,8 @@ export function calculateServerOrderTotal(
  */
 export async function calculateLiveOrderTotal(
   items: readonly z.infer<typeof CheckoutItemSchema>[],
-  repo: InventoryRepository
+  repo: InventoryRepository,
+  subscription?: BoxSubscription
 ): Promise<ServerOrderCalculation> {
   const mergedQuantities = mergeQuantities(items);
   const lineItems: PricedLineItem[] = [];
@@ -114,9 +145,17 @@ export async function calculateLiveOrderTotal(
         `Stock insuficiente para "${product.name}" (disponible: ${product.stockQty} ${product.unit}).`
       );
     }
-    const lineTotalCents = product.priceCents * quantity;
+    const unitPriceCents =
+      subscription && product.category === "cajas"
+        ? calculateSubscriptionBoxPriceCents(product.priceCents, subscription.householdSize)
+        : product.priceCents;
+    const lineTotalCents = unitPriceCents * quantity;
     totalCents += lineTotalCents;
-    lineItems.push({ product, quantity, lineTotalCents });
+    lineItems.push({
+      product: unitPriceCents === product.priceCents ? product : { ...product, priceCents: unitPriceCents },
+      quantity,
+      lineTotalCents,
+    });
   }
 
   if (totalCents < 50) {

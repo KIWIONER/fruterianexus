@@ -1,13 +1,17 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect } from "react";
 import Image from "next/image";
 import { X, Plus, Minus, Trash2, ShoppingBag } from "lucide-react";
 import { formatEuro } from "@/lib/catalog";
+import type { BoxSubscription } from "@/lib/pricing";
 import { CheckoutForm, type CartEntry } from "./CheckoutForm";
 
 interface CartDrawerProps {
   open: boolean;
+  step: "cart" | "checkout";
+  onStepChange: (step: "cart" | "checkout") => void;
+  subscription?: BoxSubscription | null;
   items: readonly CartEntry[];
   onClose: () => void;
   onUpdateQty: (productId: string, delta: number) => void;
@@ -17,13 +21,15 @@ interface CartDrawerProps {
 
 export function CartDrawer({
   open,
+  step,
+  onStepChange,
+  subscription,
   items,
   onClose,
   onUpdateQty,
   onRemove,
   onClearCart,
 }: CartDrawerProps) {
-  const [step, setStep] = useState<"cart" | "checkout">("cart");
 
   useEffect(() => {
     if (!open) return;
@@ -56,7 +62,7 @@ export function CartDrawer({
           <button
             type="button"
             onClick={() => {
-              setStep("cart");
+              onStepChange("cart");
               onClose();
             }}
             aria-label="Cerrar carrito"
@@ -71,7 +77,8 @@ export function CartDrawer({
             <CheckoutForm
               items={items}
               totalCents={totalCents}
-              onBack={() => setStep("cart")}
+              subscription={subscription}
+              onBack={() => onStepChange("cart")}
               onSuccess={() => {
                 onClearCart();
               }}
@@ -154,7 +161,7 @@ export function CartDrawer({
             </p>
             <button
               type="button"
-              onClick={() => setStep("checkout")}
+              onClick={() => onStepChange("checkout")}
               className="w-full rounded-xl bg-emerald-800 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-900 transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-700"
             >
               Tramitar Pedido Seguro

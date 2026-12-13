@@ -5,6 +5,7 @@ import {
   calculateLiveOrderTotal,
 } from "@/lib/pricing";
 import { getInventoryRepository } from "@/lib/repositories/inventory";
+import { getUserAccountRepository } from "@/lib/repositories/user-account";
 import { getStripeServer } from "@/lib/stripe";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
@@ -30,9 +31,9 @@ export async function POST(request: Request) {
   }
 
   try {
-    const { items, customer } = parsed.data;
+    const { items, customer, subscription } = parsed.data;
     const repo = getInventoryRepository();
-    const { lineItems, totalCents } = await calculateLiveOrderTotal(items, repo);
+    const { lineItems, totalCents } = await calculateLiveOrderTotal(items, repo, subscription);
 
     if (!Number.isInteger(totalCents) || totalCents < 50) {
       return NextResponse.json(
@@ -68,7 +69,9 @@ export async function POST(request: Request) {
       {
         amount: totalCents,
         currency: "eur",
-        description: `Pedido Frutería Nexus — ${customer.name}`,
+        description: subscription
+          ? `Suscripción Semanal (${subscription.deliveryDay}, ${subscription.householdSize} pers.) — ${customer.name}`
+          : `Pedido Frutería Nexus — ${customer.name}`,
         receipt_email: customer.email,
         shipping: {
           name: customer.name,
@@ -84,6 +87,12 @@ export async function POST(request: Request) {
           items_summary: summary,
           items_count: String(lineItems.length),
           calculated_cents: String(totalCents),
+          ...(subscription
+            ? {
+                subscription_household: subscription.householdSize,
+                subscription_delivery_day: subscription.deliveryDay,
+              }
+            : {}),
         },
         automatic_payment_methods: {
           enabled: true,
@@ -93,6 +102,26 @@ export async function POST(request: Request) {
     );
 
     await repo.attachPaymentIntent(order.id, paymentIntent.id);
+
+    if (subscription && customer.email) {
+      const boxLine = lineItems.find((li) => li.product.category === "cajas") ?? lineItems[0];
+      if (boxLine) {
+        await getUserAccountRepository().createSubscription({
+          userEmail: customer.email,
+          boxId: boxLine.product.id,
+          boxName: boxLine.product.name,
+          boxImage: boxLine.product.image,
+          unitPriceCents: boxLine.product.priceCents,
+          householdSize: subscription.householdSize,
+          deliveryDay: subscription.deliveryDay,
+          shippingAddress: {
+            line1: customer.address_line1,
+            city: customer.address_city,
+            zip: customer.address_zip,
+          },
+        });
+      }
+    }
 
     return NextResponse.json({
       clientSecret: paymentIntent.client_secret,
