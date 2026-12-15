@@ -1,6 +1,8 @@
 import type { MetadataRoute } from "next";
 import { getInventoryRepository } from "@/lib/repositories/inventory";
 
+export const dynamic = "force-dynamic";
+
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const baseUrl = "https://fruterianexus.agencialquimia.com";
   const products = await getInventoryRepository().listActiveProducts();
