@@ -220,6 +220,10 @@ export async function POST(request: Request) {
       : ""
     : rawAgentUrl || "http://127.0.0.1:8000";
 
+  if (!agentCoreUrl) {
+    console.warn("[agent-chat] AGENT_CORE_URL ausente o sin https:// en producción; usando fallback Next.js.");
+  }
+
   if (agentCoreUrl) {
     const bearerToken = mintOAuthBearerToken({
       sub: session.customerId,
@@ -243,7 +247,9 @@ export async function POST(request: Request) {
         signal: AbortSignal.timeout(15000),
       });
 
-      if (upstream.ok) {
+      if (!upstream.ok) {
+        console.error(`[agent-chat] agent-core respondió HTTP ${upstream.status}`);
+      } else {
         const data: unknown = await upstream.json();
         if (
           data !== null &&
@@ -301,7 +307,9 @@ export async function POST(request: Request) {
           );
         }
       }
-    } catch {
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`[agent-chat] Error conectando con agent-core: ${message}`);
       // Fallback inteligente contra inventario vivo si agent-core Python no está levantado
     }
   }

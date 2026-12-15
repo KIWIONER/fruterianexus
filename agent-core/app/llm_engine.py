@@ -1,8 +1,11 @@
 from datetime import date
+import logging
 import os
 import re
 import httpx
 from app.schemas import VerifiedProductQuote
+
+logger = logging.getLogger("agent-core.llm")
 
 PRICE_MENTION_REGEX = re.compile(r"(\d+(?:[.,]\d{1,2})?)\s*(?:€|eur\b)", re.IGNORECASE)
 
@@ -141,6 +144,7 @@ async def synthesize_with_llm(
                 },
             )
             if resp.status_code != 200:
+                logger.warning("LLM OpenAI-compatible HTTP %s", resp.status_code)
                 return None
             data = resp.json()
             candidates = data.get("candidates", [])
@@ -177,6 +181,7 @@ async def synthesize_with_llm(
                 },
             )
             if resp.status_code != 200:
+                logger.warning("LLM OpenAI-compatible HTTP %s", resp.status_code)
                 return None
             data = resp.json()
             choices = data.get("choices", [])
@@ -189,9 +194,11 @@ async def synthesize_with_llm(
         if not generated_text:
             return None
         if not verify_llm_price_integrity(generated_text, verified_quotes):
+            logger.warning("LLM reply rejected by verify_llm_price_integrity")
             return None
         return generated_text
-    except Exception:
+    except Exception as exc:
+        logger.warning("LLM call failed (%s): %s", type(exc).__name__, exc)
         return None
     finally:
         if owned_client:
