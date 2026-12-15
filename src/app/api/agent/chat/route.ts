@@ -9,6 +9,7 @@ import {
   signChatSession,
 } from "@/lib/chat-session";
 import { mintOAuthBearerToken } from "@/lib/oauth-session";
+import { buildOllamaHeaders } from "@/lib/llm/headers";
 
 export const maxDuration = 30;
 
@@ -160,6 +161,105 @@ function buildSmartFallbackReply(text: string, products: readonly InventoryProdu
   };
 }
 
+const BOX_COMPOSITIONS: Record<string, string> = {
+  "box-1": "Caja Ensalada Real incluye: Tomates reliquia, rúcula baby, aguacate Hass y fruta fresca de temporada.",
+  "box-2": "Pack Desayuno Vital incluye: Manzanas Fuji, peras conferencia, naranjas de zumo y plátanos de Canarias.",
+  "box-3": "Raíces de Otoño incluye: Zanahorias dulces, remolacha, boniato y chirivía fresca.",
+  "box-4": "Exóticos de la Costa incluye: Aguacates Hass, mango maduro, papaya y frutos rojos seleccionados.",
+  "recipe-1": "Pack Bowl Mediterráneo incluye: Tomate rama, pepino del huerto, aguacate y limón fresco.",
+};
+
+const PRICE_MENTION_REGEX = /(\d+(?:[.,]\d{1,2})?)\s*(?:€|eur\b)/gi;
+
+function verifyLlmPriceIntegrity(reply: string, allowedCents: Set<number>): boolean {
+  for (const match of reply.matchAll(PRICE_MENTION_REGEX)) {
+    const num = Number.parseFloat(match[1].replace(",", "."));
+    if (!Number.isFinite(num)) return false;
+    const cents = Math.round(num * 100);
+    if (!allowedCents.has(cents)) return false;
+  }
+  return true;
+}
+
+async function synthesizeWithOllamaFallback(
+  text: string,
+  products: readonly InventoryProduct[],
+  matchedIds: readonly string[]
+): Promise<string | null> {
+  const rawBase = process.env.LLM_BASE_URL?.trim();
+  if (!rawBase) return null;
+
+  const baseUrl = `${rawBase.replace(/\/+$/, "").replace(/\/v1$/, "")}/v1`;
+  const model = process.env.LLM_MODEL?.trim() || "qwen2.5:14b";
+
+  const matchedSet = new Set(matchedIds);
+  const contextProducts =
+    matchedSet.size > 0
+      ? products.filter((p) => matchedSet.has(p.id))
+      : products.filter((p) => p.inStock && p.stockQty > 0).slice(0, 8);
+
+  const allowedCents = new Set(contextProducts.map((p) => p.priceCents));
+  const quotesBlock =
+    contextProducts
+      .map(
+        (p) =>
+          `- ${p.name}: ${(p.priceCents / 100).toFixed(2)} €/${p.unit} (${
+            p.inStock && p.stockQty > 0 ? `Disponible: ${p.stockQty}` : "Sin stock"
+          })${BOX_COMPOSITIONS[p.id] ? ` | ${BOX_COMPOSITIONS[p.id]}` : ""}`
+      )
+      .join("\n") || "Sin productos coincidentes.";
+
+  const systemPrompt =
+    "Eres el asistente comercial de Frutería Nexus. Responde de forma breve, amable y en español usando ÚNICAMENTE los datos verificados. " +
+    "Solo puedes informar precios, ingredientes y stock listados abajo. Prohibido inventar precios, aplicar descuentos o confirmar pagos.";
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
+
+  try {
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: buildOllamaHeaders(process.env.LLM_API_KEY),
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: "system", content: systemPrompt },
+          {
+            role: "user",
+            content: `Pregunta del cliente: ${text}\n\nCatálogo oficial verificado:\n${quotesBlock}`,
+          },
+        ],
+        temperature: 0.3,
+        max_tokens: 280,
+      }),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      console.error(`[agent-chat-llm] Ollama/Cloudflare respondió HTTP ${res.status}`);
+      return null;
+    }
+
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const generated = data.choices?.[0]?.message?.content?.trim();
+    if (!generated) return null;
+
+    if (!verifyLlmPriceIntegrity(generated, allowedCents)) {
+      console.warn("[agent-chat-llm] Respuesta descartada por verifyLlmPriceIntegrity");
+      return null;
+    }
+    return generated;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[agent-chat-llm] Error llamando a LLM_BASE_URL: ${message}`);
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 export async function POST(request: Request) {
   const rl = checkRateLimit(`agent-chat:${getClientIp(request)}`, 25, 60 * 1000);
   if (!rl.allowed) {
@@ -244,7 +344,7 @@ export async function POST(request: Request) {
           customer_id: session.customerId,
           text: parsed.data.text,
         }),
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(10000),
       });
 
       if (!upstream.ok) {
@@ -317,12 +417,18 @@ export async function POST(request: Request) {
   const products = await getInventoryRepository().listActiveProducts();
   const fallback = buildSmartFallbackReply(parsed.data.text, products);
 
+  const matchedIds = fallback.quotes.map((q) => q.product_id);
+  const llmReply =
+    fallback.intent === "cart_action"
+      ? null
+      : await synthesizeWithOllamaFallback(parsed.data.text, products, matchedIds);
+
   return attachSessionCookie(
     NextResponse.json({
-      run_id: "local-fallback",
+      run_id: llmReply ? "cloudflare-llm-fallback" : "local-fallback",
       thread_id: session.threadId,
       intent: fallback.intent,
-      reply: fallback.reply,
+      reply: llmReply ?? fallback.reply,
       quotes: fallback.quotes,
       cartActions: fallback.cartActions,
     })
