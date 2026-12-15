@@ -10,6 +10,7 @@ import {
 } from "@/lib/chat-session";
 import { mintOAuthBearerToken } from "@/lib/oauth-session";
 import { buildOllamaHeaders } from "@/lib/llm/headers";
+import { searchQdrantContext, type QdrantPolicyHit } from "@/lib/qdrant";
 
 export const maxDuration = 30;
 
@@ -181,10 +182,29 @@ function verifyLlmPriceIntegrity(reply: string, allowedCents: Set<number>): bool
   return true;
 }
 
-async function synthesizeWithOllamaFallback(
+const DIRECT_PRICE_STOCK_PATTERN =
+  /^\s*¿?\s*(?:cu[aá]nto\s+(?:cuesta|vale)|qu[eé]\s+precio\s+tiene|precio\s+(?:de|del|de\s+la)|hay\s+stock\s+de|ten[eé]is\s+stock\s+de|stock\s+de)\b/i;
+
+function isDeterministicWebRoute(text: string, intent: string): boolean {
+  if (intent === "cart_action") return true;
+  if (DIRECT_PRICE_STOCK_PATTERN.test(text)) return true;
+  const norm = normalizeSearchText(text);
+  if (
+    /\b(hora|horario|reparto|entrega|envio|zona|tarda|madrid|frescura|calidad|garantia|devolucion|origen|mal|podrido)\b/.test(
+      norm
+    ) &&
+    text.trim().length < 90
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function synthesizeWithOllama(
   text: string,
   products: readonly InventoryProduct[],
-  matchedIds: readonly string[]
+  matchedIds: readonly string[],
+  qdrantPolicies: readonly QdrantPolicyHit[]
 ): Promise<string | null> {
   const rawBase = process.env.LLM_BASE_URL?.trim();
   if (!rawBase) return null;
@@ -209,9 +229,16 @@ async function synthesizeWithOllamaFallback(
       )
       .join("\n") || "Sin productos coincidentes.";
 
+  const policiesBlock =
+    qdrantPolicies.length > 0
+      ? `\n\nInformación de la tienda (Qdrant):\n${qdrantPolicies
+          .map((pol) => `- ${pol.title}: ${pol.text}`)
+          .join("\n")}`
+      : "";
+
   const systemPrompt =
     "Eres el asistente comercial de Frutería Nexus. Responde de forma breve, amable y en español usando ÚNICAMENTE los datos verificados. " +
-    "Solo puedes informar precios, ingredientes y stock listados abajo. Prohibido inventar precios, aplicar descuentos o confirmar pagos.";
+    "Solo puedes informar precios, ingredientes, políticas y stock listados abajo. Prohibido inventar precios, aplicar descuentos o confirmar pagos.";
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 15000);
@@ -226,7 +253,7 @@ async function synthesizeWithOllamaFallback(
           { role: "system", content: systemPrompt },
           {
             role: "user",
-            content: `Pregunta del cliente: ${text}\n\nCatálogo oficial verificado:\n${quotesBlock}`,
+            content: `Pregunta del cliente: ${text}\n\nCatálogo oficial verificado:\n${quotesBlock}${policiesBlock}`,
           },
         ],
         temperature: 0.3,
@@ -415,22 +442,41 @@ export async function POST(request: Request) {
   }
 
   const products = await getInventoryRepository().listActiveProducts();
-  const fallback = buildSmartFallbackReply(parsed.data.text, products);
+  const deterministic = buildSmartFallbackReply(parsed.data.text, products);
 
-  const matchedIds = fallback.quotes.map((q) => q.product_id);
-  const llmReply =
-    fallback.intent === "cart_action"
-      ? null
-      : await synthesizeWithOllamaFallback(parsed.data.text, products, matchedIds);
+  if (isDeterministicWebRoute(parsed.data.text, deterministic.intent)) {
+    return attachSessionCookie(
+      NextResponse.json({
+        run_id: "deterministic-web",
+        thread_id: session.threadId,
+        intent: deterministic.intent,
+        reply: deterministic.reply,
+        quotes: deterministic.quotes,
+        cartActions: deterministic.cartActions,
+      })
+    );
+  }
+
+  // Carril indeterminista: RAG Qdrant + Catálogo MongoDB + LLM local (GPU vía Cloudflare)
+  const qdrantHits = await searchQdrantContext(parsed.data.text);
+  const mergedProductIds = Array.from(
+    new Set([...deterministic.quotes.map((q) => q.product_id), ...qdrantHits.productIds])
+  );
+  const llmReply = await synthesizeWithOllama(
+    parsed.data.text,
+    products,
+    mergedProductIds,
+    qdrantHits.policies
+  );
 
   return attachSessionCookie(
     NextResponse.json({
-      run_id: llmReply ? "cloudflare-llm-fallback" : "local-fallback",
+      run_id: llmReply ? "cloudflare-llm-qdrant" : "local-fallback",
       thread_id: session.threadId,
-      intent: fallback.intent,
-      reply: llmReply ?? fallback.reply,
-      quotes: fallback.quotes,
-      cartActions: fallback.cartActions,
+      intent: deterministic.intent,
+      reply: llmReply ?? deterministic.reply,
+      quotes: deterministic.quotes,
+      cartActions: deterministic.cartActions,
     })
   );
 }
